@@ -176,7 +176,8 @@ undoes the home-app change.
 
 ### 1.6 Identify the motor board
 
-`console/usbprobe` asks the board what it is. It reads and writes nothing.
+`console/usbprobe` asks the board what it is. The only thing it sends is a
+FitPro `DeviceInfo` query, which sets nothing and cannot move the belt or deck.
 
 ```sh
 cd console/usbprobe
@@ -186,7 +187,9 @@ cd console/usbprobe
 Read the result on the console's screen.
 
 ✅ It names a board and a device id. This machine reports FitPro, device `0x04`,
-incline -3 to +12 %, speed 1.6 to 20 km/h.
+incline -3 to +12 %, speed 1.6 to 20 km/h. A NordicTrack X22i (Android 7.1.2)
+answers as device `0x05`, an incline trainer, and turns `0x04` down; STRIDE
+tries both.
 
 If it says the device is claimed, `com.ifit.eru` is running again. Re-run
 `tools/unchain.sh`.
