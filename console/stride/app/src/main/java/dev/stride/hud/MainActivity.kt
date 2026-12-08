@@ -2727,7 +2727,12 @@ class MainActivity : Activity() {
                 // Log the first few and then every hundredth — a persistent
                 // reject reason is a real signal, a lone one is just noise.
                 if (rejects < 5 || rejects % 100 == 0) {
-                    Log.w(TAG, "dropped frame ($why): ${FitPro.hex(reply)}")
+                    // Name what was sent: a refused write is only diagnosable
+                    // if the log says which transition the board turned down.
+                    val sent = writes?.entries?.joinToString(prefix = " sent {", postfix = "}") {
+                        "${it.key.name}=${it.value}"
+                    } ?: ""
+                    Log.w(TAG, "dropped frame ($why)$sent: ${FitPro.hex(reply)}")
                 }
                 rejects++
 
