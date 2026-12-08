@@ -25,14 +25,17 @@ import android.widget.TextView
 import kotlin.concurrent.thread
 
 /**
- * STRIDE USB probe — READ ONLY.
+ * STRIDE USB probe.
  *
- * Answers three questions about the treadmill control board:
+ * Answers four questions about the treadmill control board:
  *   1. Can a normal app claim it via UsbManager?
- *   2. Does it stream input reports unprompted?
- *   3. What do those reports look like, and which bytes move?
+ *   2. Which FitPro device address answers (STRIDE expects TREADMILL, 0x04)?
+ *   3. Does it stream input reports unprompted?
+ *   4. What do those reports look like, and which bytes move?
  *
- * This deliberately never writes to the device. Nothing here can move the belt.
+ * The only thing it ever writes is the two fixed DeviceInfo (129) queries in
+ * [IDENTITY_QUERIES], and [isSafeQuery] refuses anything else. DeviceInfo
+ * asks the board who it is; it sets no field. Nothing here can move the belt.
  */
 class MainActivity : Activity() {
 
@@ -45,6 +48,37 @@ class MainActivity : Activity() {
         const val PID = 0x0002
 
         const val MAX_LINES = 14
+
+        /** FitPro command DeviceInfo. The only command this probe sends. */
+        const val CMD_DEVICE_INFO = 0x81
+
+        /**
+         * DeviceInfo, addressed to MAIN (2) and then TREADMILL (4):
+         * `[device][length=4][cmd=0x81][checksum]`. Spelled out byte by byte
+         * rather than built, so no code path can assemble a different frame.
+         */
+        val IDENTITY_QUERIES: List<Pair<String, ByteArray>> = listOf(
+            "MAIN (0x02)" to byteArrayOf(0x02, 0x04, 0x81.toByte(), 0x87.toByte()),
+            "TREADMILL (0x04)" to byteArrayOf(0x04, 0x04, 0x81.toByte(), 0x89.toByte()),
+        )
+
+        /** Truncated sum of every byte before the checksum. */
+        fun checksum(frame: ByteArray, length: Int): Int {
+            var sum = 0
+            for (i in 0 until length - 1) sum += frame[i].toInt() and 0xFF
+            return sum and 0xFF
+        }
+
+        /**
+         * Last line of defence before anything goes out on the wire: exactly a
+         * 4-byte DeviceInfo frame with a correct checksum, nothing else. In
+         * particular `02 04 09 0F` (Update, a board reset) cannot pass.
+         */
+        fun isSafeQuery(f: ByteArray): Boolean =
+            f.size == 4 &&
+            (f[1].toInt() and 0xFF) == 4 &&
+            (f[2].toInt() and 0xFF) == CMD_DEVICE_INFO &&
+            (f[3].toInt() and 0xFF) == checksum(f, 4)
     }
 
     private lateinit var headerView: TextView
@@ -102,7 +136,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#7FDBFF"))
             textSize = 15f
             typeface = Typeface.MONOSPACE
-            text = "STRIDE USB probe — read only\nscanning…"
+            text = "STRIDE USB probe — DeviceInfo query only\nscanning…"
         }
         root.addView(headerView)
 
@@ -147,7 +181,7 @@ class MainActivity : Activity() {
         val device = all.firstOrNull { it.vendorId == VID && it.productId == PID }
         if (device == null) {
             setHeader(
-                "STRIDE USB probe — read only\n" +
+                "STRIDE USB probe — DeviceInfo query only\n" +
                 "TARGET NOT FOUND (looking for ${hex4(VID)}:${hex4(PID)})\n" +
                 "saw ${all.size} device(s): " +
                 all.joinToString { "${hex4(it.vendorId)}:${hex4(it.productId)}" }
@@ -174,7 +208,7 @@ class MainActivity : Activity() {
     /** Dump the descriptor tree — needed to know which endpoint to talk to later. */
     private fun describe(device: UsbDevice) {
         val sb = StringBuilder()
-        sb.append("STRIDE USB probe — read only\n")
+        sb.append("STRIDE USB probe — DeviceInfo query only\n")
         sb.append("${device.manufacturerName} / ${device.productName}\n")
         sb.append("vid=${hex4(device.vendorId)} pid=${hex4(device.productId)} ")
         sb.append("class=${device.deviceClass} ifaces=${device.interfaceCount}\n")
@@ -240,9 +274,18 @@ class MainActivity : Activity() {
         dumpRawDescriptors(conn)
         fetchHidReportDescriptor(conn, chosen.id)
 
+        val outEp: UsbEndpoint? = (0 until chosen.endpointCount)
+            .map { chosen.getEndpoint(it) }
+            .firstOrNull { it.direction == UsbConstants.USB_DIR_OUT }
+
         running = true
         val ep = inEp
         thread(name = "usb-read") {
+            // Identify first, on this same thread: the passive loop below
+            // would otherwise swallow the replies.
+            if (outEp == null) append("no OUT endpoint — skipping DeviceInfo query")
+            else queryIdentity(conn, ep, outEp)
+
             val buf = ByteArray(ep.maxPacketSize.coerceAtLeast(8))
             var consecutiveTimeouts = 0
             while (running) {
@@ -263,6 +306,67 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /**
+     * Send each fixed DeviceInfo query and report how the board answers.
+     *
+     * Reply: `[device][len][0x81][status][data…][checksum]`, status 2 = done.
+     * Per protocol/FITPRO_PROTOCOL.md, software version is byte 4 and the
+     * serial number a little-endian uint32 at byte 6.
+     */
+    private fun queryIdentity(conn: UsbDeviceConnection, inEp: UsbEndpoint, outEp: UsbEndpoint) {
+        append("--- DeviceInfo query (the only write this probe makes) ---")
+        val answered = ArrayList<String>()
+        for ((label, frame) in IDENTITY_QUERIES) {
+            if (!isSafeQuery(frame)) {
+                append("REFUSED to send ${hex(frame)} — not a DeviceInfo frame")
+                continue
+            }
+            val sent = conn.bulkTransfer(outEp, frame, frame.size, 200)
+            if (sent < 0) { append("$label: write failed"); continue }
+
+            val buf = ByteArray(64)
+            val n = conn.bulkTransfer(inEp, buf, buf.size, 1000)
+            if (n <= 0) { append("$label: no reply (rc=$n)"); continue }
+            val r = buf.copyOf(n)
+            Log.i(TAG, "$label sent ${hex(frame)} reply ${hex(r)}")
+            append("$label reply: ${describeReply(r)}")
+            if (r.size > 3 && (r[3].toInt() and 0xFF) == 2) {
+                answered.add("0x%02X".format(r[0].toInt() and 0xFF))
+            }
+            Thread.sleep(200)
+        }
+        val summary = if (answered.isEmpty()) "no device address answered DeviceInfo"
+                      else "device address(es) answering: ${answered.joinToString()}"
+        append(summary)
+        runOnUiThread { headerView.append("\n$summary") }
+    }
+
+    private fun describeReply(r: ByteArray): String {
+        if (r.size < 5) return "short (${r.size} bytes): ${hex(r)}"
+        val len = r[1].toInt() and 0xFF
+        if (len < 5 || len > r.size) return "bad length $len: ${hex(r)}"
+        val csOk = (r[len - 1].toInt() and 0xFF) == checksum(r, len)
+        val status = r[3].toInt() and 0xFF
+        val statusName = when (status) {
+            0 -> "devNotSupported"; 1 -> "cmdNotSupported"; 2 -> "done"
+            3 -> "inProgress"; 4 -> "failed"; 8 -> "securityBlock"
+            else -> "status$status"
+        }
+        val sb = StringBuilder("dev=0x%02X cmd=0x%02X %s%s".format(
+            r[0].toInt() and 0xFF, r[2].toInt() and 0xFF, statusName,
+            if (csOk) "" else " CHECKSUM-BAD"))
+        if (status == 2 && len >= 11) {
+            val sw = r[4].toInt() and 0xFF
+            var serial = 0L
+            for (k in 0 until 4) serial = serial or ((r[6 + k].toLong() and 0xFF) shl (8 * k))
+            sb.append(" sw=$sw serial=$serial")
+        }
+        sb.append("  [${hex(r.copyOf(len))}]")
+        return sb.toString()
+    }
+
+    private fun hex(b: ByteArray) = b.joinToString(" ") { "%02X".format(it) }
 
     /** Device + config descriptors, exactly as the device reported them. */
     private fun dumpRawDescriptors(conn: UsbDeviceConnection) {
