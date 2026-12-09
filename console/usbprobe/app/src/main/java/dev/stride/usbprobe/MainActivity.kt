@@ -33,9 +33,16 @@ import kotlin.concurrent.thread
  *   3. Does it stream input reports unprompted?
  *   4. What do those reports look like, and which bytes move?
  *
- * The only thing it ever writes is the two fixed DeviceInfo (129) queries in
- * [IDENTITY_QUERIES], and [isSafeQuery] refuses anything else. DeviceInfo
- * asks the board who it is; it sets no field. Nothing here can move the belt.
+ * By default the only thing it ever writes is the two fixed DeviceInfo (129)
+ * queries in [IDENTITY_QUERIES], and [isSafeQuery] refuses anything else.
+ * DeviceInfo asks the board who it is; it sets no field.
+ *
+ * One opt-in experiment, and only when launched with
+ * `--es experiment results-idle`: [MODE_STEPS] reads WorkoutMode, writes
+ * Results (4), then Idle (1), to device 5, reading the mode back after each.
+ * That is for a paused X22i, which refuses Pause -> Idle directly. Those three
+ * frames are literals too, and [isSafeModeFrame] passes nothing else.
+ * WorkoutMode is the only field written. No speed or incline write exists here.
  */
 class MainActivity : Activity() {
 
@@ -79,7 +86,36 @@ class MainActivity : Activity() {
             (f[1].toInt() and 0xFF) == 4 &&
             (f[2].toInt() and 0xFF) == CMD_DEVICE_INFO &&
             (f[3].toInt() and 0xFF) == checksum(f, 4)
+
+        const val EXPERIMENT_RESULTS_IDLE = "results-idle"
+
+        /**
+         * ReadWriteData (2) to device 5, WorkoutMode (field 12) only.
+         * `02 00 10` is a 2-byte field mask with bit 12 set; a write section
+         * is followed by its 1-byte value, then the same mask as the read
+         * section. Checksums cross-checked against FitPro.readWrite's layout.
+         */
+        val MODE_STEPS: List<Pair<String, ByteArray>> = listOf(
+            "read mode" to bytes(0x05, 0x08, 0x02, 0x00, 0x02, 0x00, 0x10, 0x21),
+            "write RESULTS (4)" to bytes(0x05, 0x0B, 0x02, 0x02, 0x00, 0x10, 0x04, 0x02, 0x00, 0x10, 0x3A),
+            "write IDLE (1)" to bytes(0x05, 0x0B, 0x02, 0x02, 0x00, 0x10, 0x01, 0x02, 0x00, 0x10, 0x37),
+            "read mode" to bytes(0x05, 0x08, 0x02, 0x00, 0x02, 0x00, 0x10, 0x21),
+        )
+
+        private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+
+        /** Exactly one of [MODE_STEPS], with a correct checksum. Nothing else. */
+        fun isSafeModeFrame(f: ByteArray): Boolean =
+            MODE_STEPS.any { it.second.contentEquals(f) } &&
+            (f[f.size - 1].toInt() and 0xFF) == checksum(f, f.size)
+
+        fun modeName(v: Int) = when (v) {
+            1 -> "idle"; 2 -> "running"; 3 -> "pause"; 4 -> "results"
+            8 -> "safetyKeyOut"; 12 -> "sleep"; else -> "mode$v"
+        }
     }
+
+    private var experiment: String? = null
 
     private lateinit var headerView: TextView
     private lateinit var maskView: TextView
@@ -113,6 +149,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        experiment = intent?.getStringExtra("experiment")
+            ?.takeIf { it == EXPERIMENT_RESULTS_IDLE }
+        if (experiment != null) append("EXPERIMENT: $experiment (WorkoutMode writes to device 5)")
 
         val filter = IntentFilter(ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -286,6 +325,11 @@ class MainActivity : Activity() {
             if (outEp == null) append("no OUT endpoint — skipping DeviceInfo query")
             else queryIdentity(conn, ep, outEp)
 
+            if (experiment == EXPERIMENT_RESULTS_IDLE && outEp != null) {
+                runModeExperiment(conn, ep, outEp)
+                running = false   // one shot: no passive loop afterwards
+            }
+
             val buf = ByteArray(ep.maxPacketSize.coerceAtLeast(8))
             var consecutiveTimeouts = 0
             while (running) {
@@ -340,6 +384,40 @@ class MainActivity : Activity() {
                       else "device address(es) answering: ${answered.joinToString()}"
         append(summary)
         runOnUiThread { headerView.append("\n$summary") }
+    }
+
+    /**
+     * Read mode, write Results, write Idle, read mode — two seconds apart, each
+     * reply logged. Stops early if the board is locked (it needs STRIDE's
+     * unlock, which this probe does not carry) or if a frame gets no answer.
+     */
+    private fun runModeExperiment(conn: UsbDeviceConnection, inEp: UsbEndpoint, outEp: UsbEndpoint) {
+        append("--- WorkoutMode experiment: pause -> results -> idle ---")
+        for ((label, frame) in MODE_STEPS) {
+            if (!isSafeModeFrame(frame)) {
+                append("REFUSED to send ${hex(frame)} — not one of the fixed mode frames")
+                return
+            }
+            val sent = conn.bulkTransfer(outEp, frame, frame.size, 200)
+            if (sent < 0) { append("$label: write failed — stopping"); return }
+            val buf = ByteArray(64)
+            val n = conn.bulkTransfer(inEp, buf, buf.size, 1000)
+            if (n <= 0) { append("$label: no reply — stopping"); return }
+            val r = buf.copyOf(n)
+            val len = r[1].toInt() and 0xFF
+            val status = if (r.size > 3) r[3].toInt() and 0xFF else -1
+            val csOk = len in 5..r.size && (r[len - 1].toInt() and 0xFF) == checksum(r, len)
+            val statusName = when (status) {
+                0 -> "devNotSupported"; 1 -> "cmdNotSupported"; 2 -> "done"
+                4 -> "failed"; 8 -> "securityBlock"; else -> "status$status"
+            }
+            val mode = if (status == 2 && len >= 6) " mode=${modeName(r[4].toInt() and 0xFF)}" else ""
+            Log.i(TAG, "$label sent ${hex(frame)} reply ${hex(r.copyOf(len.coerceIn(0, r.size)))}")
+            append("$label: $statusName$mode${if (csOk) "" else " CHECKSUM-BAD"}")
+            if (status == 8) { append("board is locked — run STRIDE once to unlock, then retry"); return }
+            Thread.sleep(2000)
+        }
+        append("--- experiment done ---")
     }
 
     private fun describeReply(r: ByteArray): String {
