@@ -51,6 +51,13 @@ STRIDE is confirmed on two consoles of the same model:
 | Motor board | FitPro, device id `0x04` | FitPro, device id `0x04` |
 | Ranges reported | incline −3 to +15 %, speed 0.8 to 19.31 km/h | incline −3 to +12 %, speed 1.6 to 20 km/h |
 
+Also confirmed on a **NordicTrack X22i** (NTL29019.0): Gen 6, Android 7.1.2,
+iFit 2.0 (upgraded from 1.x), FitPro board answering as device `0x05` (incline
+trainer), incline −6 to +40 %, speed 0.8 to 19.31 km/h. A paused X22i refuses
+Idle, so STRIDE ends a walk Pause → Results → Idle; see the protocol notes.
+STRIDE tries device `0x04`, then `0x05`, then `0x02`, so neither machine needs
+configuration.
+
 This fork needs Android 7.0 or later. Upstream needs Android 9.
 
 - **Likely to work:** other Gen 6 NordicTrack and ProForm consoles on a FitPro board.

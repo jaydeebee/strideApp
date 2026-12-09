@@ -342,6 +342,23 @@ enumeration; the ones marked have been seen on hardware.
 `Dmk` (8) is the safety key being out, and it is reported in bursts rather than held — latch it
 or you will miss it.
 
+### Pause on an incline trainer (X22i, device 5)
+
+Seen on a NordicTrack X22i, master library version 83, on 2026-12-08. While it is in `Pause`:
+
+| Write | Result |
+|---|---|
+| `WorkoutMode = Pause` | accepted (no change) |
+| `WorkoutMode = Running` | accepted, so the next walk starts normally |
+| `Grade`, alone | accepted, so the deck levels after a walk |
+| `Kph`, any value | **refused**, `status:failed` |
+| `WorkoutMode = Idle` | **refused**, `status:failed` |
+
+Pause stops the belt on its own, so a refused `Kph = 0` changes nothing. It does fail the whole
+frame it travels in, though, and that includes a `Grade = 0` sent with it. Send `Grade` alone.
+The board stays in `Pause` between walks. That is harmless as far as tested, but it is not
+`Idle`. The way to idle may go through `Results` (4); untested.
+
 Note the asymmetry in ICON's own mapping: it *writes* 12 to put a machine to sleep, but maps a
 12 it *reads* back to "unknown". Do not copy that. 12 is the one value an implementation most
 needs to recognise, for the reason below.

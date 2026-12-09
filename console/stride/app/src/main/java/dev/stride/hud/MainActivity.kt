@@ -4107,6 +4107,29 @@ class MainActivity : Activity() {
                 }
                 rejects++
 
+                // The X22i refuses every speed write while paused, and a
+                // paused belt is already stopped, so KPH=0 there has nothing
+                // left to do. Retrying it stalled the queue for three seconds
+                // after every STOP, and riding in one frame with
+                // finishWorkout's GRADE=0 it took the deck-levelling command
+                // down with it. Drop it and send whatever came with it alone.
+                // Only on an actual refusal, so a board that accepts the write
+                // in pause (the C1750) never gets here.
+                if (why == "status:failed" && lastBoardMode == FitPro.Mode.PAUSE &&
+                    queued != null && writes === queued &&
+                    queued[FitPro.Field.KPH] == 0.0) {
+                    val without = queued - FitPro.Field.KPH
+                    Log.i(TAG, "board is paused and refuses speed writes; the belt is " +
+                            "already stopped, so dropping KPH=0" +
+                            if (without.isEmpty()) "" else
+                                " and resending ${without.keys.joinToString { it.name }} alone")
+                    pendingWrite = without.ifEmpty { null }
+                    writeTries = 0
+                    repaint(boardOk = false)
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
+
                 // A write the board will never accept must not be retried for
                 // ever. pendingWrite is deliberately kept until a frame lands,
                 // so one dropped frame cannot spend a command — but if the
