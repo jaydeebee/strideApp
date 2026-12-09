@@ -353,11 +353,16 @@ Seen on a NordicTrack X22i, master library version 83, on 2026-12-08. While it i
 | `Grade`, alone | accepted, so the deck levels after a walk |
 | `Kph`, any value | **refused**, `status:failed` |
 | `WorkoutMode = Idle` | **refused**, `status:failed` |
+| `WorkoutMode = Results` (4) | accepted, and from `Results`, `Idle` is accepted |
 
 Pause stops the belt on its own, so a refused `Kph = 0` changes nothing. It does fail the whole
 frame it travels in, though, and that includes a `Grade = 0` sent with it. Send `Grade` alone.
-The board stays in `Pause` between walks. That is harmless as far as tested, but it is not
-`Idle`. The way to idle may go through `Results` (4); untested.
+
+To get from `Pause` to `Idle`, go through `Results`: Pause → Results → Idle, one mode per frame.
+That was first tried as a standalone probe experiment (frames `05 0B 02 02 00 10 04 02 00 10 3A`,
+then `… 01 … 37`). It then went into STRIDE as the path taken when Idle is refused, and took
+0.4 s on the board. Nothing moved during either. In Idle, the board then stayed awake for
+more than three minutes despite `IdleTimeout = 120`, with STRIDE polling at 5 Hz.
 
 Note the asymmetry in ICON's own mapping: it *writes* 12 to put a machine to sleep, but maps a
 12 it *reads* back to "unknown". Do not copy that. 12 is the one value an implementation most

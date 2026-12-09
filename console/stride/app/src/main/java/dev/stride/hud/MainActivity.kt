@@ -406,6 +406,9 @@ class MainActivity : Activity() {
     @Volatile private var targetGrade = 0.0
     @Volatile private var fanState = 0
     @Volatile private var pendingWrite: Map<FitPro.Field, Double>? = null
+    /** What to queue once a detour through WorkoutMode=Results has landed:
+     *  the Idle it stands in for, plus anything that rode with it. */
+    private var afterResults: Map<FitPro.Field, Double>? = null
 
     /** True while the board is refusing traffic pending VerifySecurity. The
      *  HUD shows this rather than sitting silently unable to act. */
@@ -4107,6 +4110,28 @@ class MainActivity : Activity() {
                 }
                 rejects++
 
+                // The X22i also refuses Pause -> Idle, so a paused board was
+                // left paused between walks. It does accept Pause -> Results
+                // -> Idle (probe experiment, 2026-12-08), which is
+                // presumably ICON's own post-workout path. Take that detour,
+                // only after an actual refusal, so a board that goes straight
+                // to idle (the C1750) never sees a Results write. A KPH=0
+                // riding along is dropped: the belt is stopped in all three
+                // modes, and the paused board refuses it anyway.
+                if (why == "status:failed" && lastBoardMode == FitPro.Mode.PAUSE &&
+                    queued != null && writes === queued && queued.size == 1 &&
+                    queued[FitPro.Field.WORKOUT_MODE] == FitPro.Mode.IDLE.toDouble()) {
+                    val carried = (rest ?: emptyMap()).filterKeys { it != FitPro.Field.KPH }
+                    Log.i(TAG, "board refuses idle from pause; going pause -> results -> idle")
+                    afterResults = carried +
+                        (FitPro.Field.WORKOUT_MODE to FitPro.Mode.IDLE.toDouble())
+                    pendingWrite = mapOf(FitPro.Field.WORKOUT_MODE to FitPro.Mode.RESULTS.toDouble())
+                    writeTries = 0
+                    repaint(boardOk = false)
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
+
                 // The X22i refuses every speed write while paused, and a
                 // paused belt is already stopped, so KPH=0 there has nothing
                 // left to do. Retrying it stalled the queue for three seconds
@@ -4179,7 +4204,16 @@ class MainActivity : Activity() {
             // the command rather than clearing the queue — the speed that was
             // asked for alongside it still has to be sent, on the very next
             // poll, now that the board is in a state that will accept it.
-            if (queued != null && writes === queued) pendingWrite = rest
+            if (queued != null && writes === queued) {
+                pendingWrite = rest
+                // The Results detour has landed: now the Idle it stood in for.
+                val next = afterResults
+                if (next != null &&
+                    queued[FitPro.Field.WORKOUT_MODE] == FitPro.Mode.RESULTS.toDouble()) {
+                    afterResults = null
+                    pendingWrite = next
+                }
+            }
 
             val v = FitPro.parse(reply, READS).filter { (f, value) ->
                 // Reject anything outside what the machine says it can do.
