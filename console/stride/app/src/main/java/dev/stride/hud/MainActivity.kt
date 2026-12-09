@@ -2748,7 +2748,8 @@ class MainActivity : Activity() {
                     writeTries++
                     if (writeTries > WRITE_TRIES) {
                         Log.w(TAG, "giving up on a write the board keeps refusing ($why): " +
-                                   queued.keys.joinToString { it.name })
+                                   queued.entries.joinToString { "${it.key.name}=${it.value}" } +
+                                   " (board mode ${lastBoardMode?.let { FitPro.Mode.name(it) }})")
                         writeTries = 0
                         val mode = queued[FitPro.Field.WORKOUT_MODE]
                         if ((mode == FitPro.Mode.RUNNING.toDouble() || mode == FitPro.Mode.WARM_UP.toDouble()) &&
@@ -2778,6 +2779,10 @@ class MainActivity : Activity() {
             }
             boardLocked = false
             writeTries = 0
+            // Log the head of every run of refusals, not just the session's
+            // first five: those were spent on the first STOP, which hid every
+            // refusal after it.
+            rejects = 0
 
             // Only now is the queued write known to have landed. Clearing it
             // before the exchange is what lost the deck-levelling command on
