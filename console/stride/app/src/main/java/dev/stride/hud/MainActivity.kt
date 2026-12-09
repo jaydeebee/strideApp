@@ -4119,7 +4119,8 @@ class MainActivity : Activity() {
                     writeTries++
                     if (writeTries > WRITE_TRIES) {
                         Log.w(TAG, "giving up on a write the board keeps refusing ($why): " +
-                                   queued.keys.joinToString { it.name })
+                                   queued.entries.joinToString { "${it.key.name}=${it.value}" } +
+                                   " (board mode ${lastBoardMode?.let { FitPro.Mode.name(it) }})")
                         // A refused mode change must not take the rest of the
                         // command down with it. The speed still wants sending.
                         pendingWrite = rest
@@ -4139,6 +4140,10 @@ class MainActivity : Activity() {
             }
             boardLocked = false
             writeTries = 0
+            // Log the head of every run of refusals, not just the session's
+            // first five: those were spent on the first STOP, which hid every
+            // refusal after it.
+            rejects = 0
 
             // Only now is the queued write known to have landed. Clearing it
             // before the exchange is what lost the deck-levelling command on
