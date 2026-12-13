@@ -3609,7 +3609,13 @@ class MainActivity : Activity() {
         // zeroed here, which was right when a cool-down was a one-way trip
         // to the summary and nothing could come back out of it.
         if (targetKph > 0.0) pausedKph = targetKph
-        targetKph = paceKph(cfg.cooldownKph())
+        // Never faster than the walk already was. COOL DOWN pressed during a
+        // 2.0 km/h warm-up sped the belt up to the 3.2 km/h cool-down pace,
+        // which is the opposite of what the button says. Out of a pause the
+        // belt is stopped and there is no pace to compare, so it restarts at
+        // the cool-down pace as before.
+        val easeTo = cfg.cooldownKph()
+        targetKph = paceKph(if (targetKph > 0.0) minOf(easeTo, targetKph) else easeTo)
         rampReason = "cooldown"
         // Put the machine back how you'd want to find it. Incline is the one
         // setting that persists otherwise, and starting the next walk on
