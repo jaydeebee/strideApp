@@ -246,8 +246,13 @@ class MainActivity : Activity() {
          */
         const val IDLE_STILL_MS = 4000L
 
-        /** Close enough to level to stop asking. The deck reports whole percent. */
+        /** Close enough to level to stop asking. The C1750 deck reports whole
+         *  percent; the X22i reports halves and settles at 0.5 coming down, so
+         *  half a percent counts as level. */
         const val LEVEL_GRADE = 0.5
+
+        /** Polls with the deck not moving before levelling gives up (5 s). */
+        const val LEVEL_STALL_POLLS = 25
 
         /* ---- the speed readout ------------------------------------------
          *
@@ -935,6 +940,9 @@ class MainActivity : Activity() {
     /** True while the deck is being walked back to level after a workout. */
     @Volatile private var levelling = false
     @Volatile private var levelNags = 0
+    /** The grade at the last levelling nag, and how many nags it has held. */
+    private var levelLastGrade = Double.NaN
+    private var levelStalled = 0
 
     /** Wall time is unusable here — the console's clock is years out and may
      *  jump if NTP ever reaches it. elapsedRealtime() only ever moves forward. */
@@ -2723,7 +2731,19 @@ class MainActivity : Activity() {
             levelling = false
             return null
         }
-        if (Math.abs(actualGrade) < LEVEL_GRADE) { levelling = false; return null }
+        if (Math.abs(actualGrade) <= LEVEL_GRADE) { levelling = false; return null }
+        /* A deck that has stopped moving short of level will not be argued
+         * there. The X22i, paused, parked at 0.5% and was told "level" at 5 Hz
+         * for minutes; since this outranks queued writes, the walk's
+         * Results -> Idle sat behind it the whole time. */
+        if (actualGrade == levelLastGrade) levelStalled++ else levelStalled = 0
+        levelLastGrade = actualGrade
+        if (levelStalled >= LEVEL_STALL_POLLS) {
+            Log.w(TAG, "deck stuck at ${"%.1f".format(actualGrade)}% after " +
+                    "$levelNags nag(s) — giving up on levelling")
+            levelling = false
+            return null
+        }
         levelNags++
         if (levelNags == 1 || levelNags % 25 == 0) {
             // "after the walk" no longer: this also runs through the
@@ -2865,6 +2885,8 @@ class MainActivity : Activity() {
         pendingWrite = mapOf(FitPro.Field.GRADE to 0.0)
         levelling = true
         levelNags = 0
+        levelStalled = 0
+        levelLastGrade = Double.NaN
         // The fan goes off with everything else. It was running on after the
         // walk ended because nothing here ever told it to stop.
         fanStopping = true
@@ -3550,6 +3572,8 @@ class MainActivity : Activity() {
         targetGrade = 0.0
         levelling = true
         levelNags = 0
+        levelStalled = 0
+        levelLastGrade = Double.NaN
         pendingWrite = mapOf(
             FitPro.Field.GRADE to 0.0,
             FitPro.Field.WORKOUT_MODE to FitPro.Mode.RUNNING.toDouble(),
@@ -4045,7 +4069,16 @@ class MainActivity : Activity() {
                                queued.getValue(FitPro.Field.WORKOUT_MODE))
             }
 
+            /* A queued mode change goes ahead of the deck and the fan.
+             * finishWorkout levels the deck and then queues Pause; with
+             * enforceLevel first, the Pause waited for the deck. Ending a walk
+             * on 3% on the X22i (2026-12-13) left the belt running 3.5 s,
+             * until enforceStopped saw it move. Other queued writes (the
+             * cool-down's speed steps) still wait, so they cannot starve the
+             * levelling. */
+            val modeQueued = queued?.containsKey(FitPro.Field.WORKOUT_MODE) == true
             val writes = enforceStopped(beltStillKph())
+                ?: (if (modeQueued) queued else null)
                 ?: enforceLevel(lastActualGrade)
                 ?: enforceFanOff()
                 ?: queued
@@ -4364,7 +4397,7 @@ class MainActivity : Activity() {
         }
         val incline = v[FitPro.Field.ACTUAL_INCLINE] ?: 0.0
         lastActualGrade = incline
-        if (levelNags > 0 && Math.abs(incline) < LEVEL_GRADE) {
+        if (levelNags > 0 && Math.abs(incline) <= LEVEL_GRADE) {
             Log.i(TAG, "deck confirmed level after $levelNags nag(s)")
             levelNags = 0
         }
