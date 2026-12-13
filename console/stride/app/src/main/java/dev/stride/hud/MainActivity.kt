@@ -3509,6 +3509,60 @@ class MainActivity : Activity() {
      * harmless leftover: it would put the *next* walk back into a warm-up on
      * its first RESUME.
      */
+    /** The pace of the last poll the walk was moving at, for [followConsoleKeys]. */
+    private var movingKph = 0.0
+
+    /**
+     * Follow the treadmill's own STOP and START keys.
+     *
+     * They act on the board directly, like its speed and incline keys: on the
+     * X22i (2026-12-13) STOP took the board Running -> Pause and START took it
+     * Pause -> Running at 1.6 km/h, with no write of ours. The walk carried on
+     * as if moving, clock and averages running over a stopped belt.
+     *
+     * So a pause the board went into by itself is a pause of the walk, kept
+     * the way [Bridge.pause] keeps one, and the pace is remembered for an
+     * on-screen RESUME. Our own pauses never get here: [Bridge.pause] and
+     * [finishWorkout] leave the walk before their Pause is written. A START
+     * on the console resumes the walk at whatever speed the board chose; no
+     * write, the board already has the belt. Not with the safety-key banner
+     * up, for the same reason [Bridge.resume] refuses then.
+     */
+    private fun followConsoleKeys(prev: Int?, now: Int?, keyOut: Boolean) {
+        if (Session.isMoving(session) && targetKph > 0.0) movingKph = targetKph
+        if (now == null || now == prev || keyOut) return
+        if (prev == FitPro.Mode.RUNNING && now == FitPro.Mode.PAUSE &&
+            Session.isMoving(session)) {
+            accumulatedMs += SystemClock.elapsedRealtime() - activeSince
+            holdWarmup()
+            session = Session.PAUSED
+            phaseEndsAt = 0L
+            phaseTotalMs = 0L
+            pausedKph = movingKph
+            targetKph = 0.0
+            rampReason = ""
+            Log.i(TAG, "board paused from the treadmill's STOP key — pausing the walk " +
+                    "(pace ${"%.1f".format(pausedKph)} km/h kept for RESUME)")
+        } else if (prev == FitPro.Mode.PAUSE && now == FitPro.Mode.RUNNING &&
+                   session == Session.PAUSED) {
+            if (dmk) {
+                Log.w(TAG, "board started from the treadmill's START key with the " +
+                        "safety-key banner up — not resuming the walk")
+                return
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            val toWarmup = pausedInWarmup
+            session = if (toWarmup) Session.WARMUP else Session.ACTIVE
+            activeSince = nowMs
+            phaseEndsAt = if (toWarmup) nowMs + pausedWarmupLeftMs else 0L
+            phaseTotalMs = if (toWarmup) pausedWarmupTotalMs else 0L
+            forgetHeldWarmup()
+            rampReason = ""
+            Log.i(TAG, "board started from the treadmill's START key — resuming the walk" +
+                    if (toWarmup) " (back into the warm-up)" else "")
+        }
+    }
+
     private fun forgetHeldWarmup() {
         pausedInWarmup = false
         pausedWarmupLeftMs = 0L
@@ -4337,6 +4391,7 @@ class MainActivity : Activity() {
         // then stays up until acknowledged, and re-arms instantly if 8 recurs.
         val keyOut = boardMode == FitPro.Mode.DMK
         if (keyOut) dmkLatched = true
+        val prevBoardMode = lastBoardMode
         if (boardMode != null && boardMode != lastBoardMode) {
             Log.i(TAG, "board WorkoutMode -> $boardMode (${FitPro.Mode.name(boardMode)})")
             lastBoardMode = boardMode
@@ -4363,6 +4418,7 @@ class MainActivity : Activity() {
             pausedKph = 0.0
             rampReason = ""
         }
+        followConsoleKeys(prevBoardMode, boardMode, keyOut)
 
         val rawDistance = v[FitPro.Field.DISTANCE] ?: 0.0
         val rawCalories = v[FitPro.Field.CALORIES] ?: 0.0
