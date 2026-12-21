@@ -10,8 +10,8 @@ class FtmsCodecTest {
     private fun hex(b: ByteArray) = AppLink.hex(b)
     private fun cp(s: String) = FtmsCodec.decode(AppLink.unhex(s)!!)
 
-    @Test fun featureIsWhatRunnaAccepted() =
-        assertEquals("0C10000003000000", hex(FtmsCodec.feature()))
+    @Test fun featureIsWhatRunnaAcceptedPlusHeartRate() =
+        assertEquals("0C14000003000000", hex(FtmsCodec.feature()))
 
     @Test fun rangesMatchTheX22i() {
         assertEquals("50008B070A00", hex(FtmsCodec.speedRange(0.8, 19.31)))
@@ -21,6 +21,12 @@ class FtmsCodecTest {
     @Test fun treadmillDataMatchesTheFakeStride() =
         // 4.00 km/h, 1.0 %, 0 m, 0 s: what fake_stride.py sent while running.
         assertEquals("0C0490010000000A00FF7F0000", hex(FtmsCodec.treadmillData(4.0, 1.0, 0.0, 0)))
+
+    @Test fun treadmillDataCarriesHeartRateOnlyWhenThereIsOne() {
+        // Flag bit 8, and the byte between the ramp angle and the time.
+        assertEquals("0C0590010000000A00FF7F8C0000", hex(FtmsCodec.treadmillData(4.0, 1.0, 0.0, 0, 140)))
+        assertEquals("0C0490010000000A00FF7F0000", hex(FtmsCodec.treadmillData(4.0, 1.0, 0.0, 0, 0)))
+    }
 
     @Test fun treadmillDataCarriesANegativeGrade() =
         assertEquals("C4FF", hex(FtmsCodec.treadmillData(0.0, -6.0, 0.0, 0)).substring(14, 18))

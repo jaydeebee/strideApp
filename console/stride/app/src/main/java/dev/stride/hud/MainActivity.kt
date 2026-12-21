@@ -596,7 +596,10 @@ class MainActivity : Activity() {
             val moving = Session.isMoving(session)
             link.notify(FtmsCodec.TREADMILL_DATA, FtmsCodec.treadmillData(
                 if (moving) targetKph else 0.0, lastActualGrade, sessionDistance,
-                if (workout == WORKOUT) elapsedSec().toLong() else 0L))
+                if (workout == WORKOUT) elapsedSec().toLong() else 0L,
+                // STRIDE's own strap or watch, so an app with no sensor of its
+                // own on this walk still sees the walker's heart rate.
+                lastSnap?.pulse ?: 0))
         }
     }
 
