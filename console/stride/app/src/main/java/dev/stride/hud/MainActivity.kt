@@ -560,14 +560,14 @@ class MainActivity : Activity() {
             val e = appEvents.poll() ?: break
             val m = appMode
             val acts: List<AppMode.Do> = when (e) {
-                is AppLink.Event.LinkUp -> { bridgeUp = true; m?.link(true) }
+                is AppLink.Event.LinkUp -> { bridgeUp = true; Log.i(TAG, "app: bridge up"); m?.link(true) }
                 is AppLink.Event.LinkDown -> { bridgeUp = false; bridgeApp = false; m?.link(false) }
                 is AppLink.Event.Advertising -> { bridgeApp = false; m?.advertising() }
                 is AppLink.Event.AppConnected -> { bridgeApp = true; m?.appConnected() }
                 is AppLink.Event.AppDisconnected -> { bridgeApp = false; m?.appDisconnected() }
                 is AppLink.Event.ControlPoint -> {
                     val c = FtmsCodec.decode(e.bytes)
-                    if (m == null) Log.i(TAG, "app: ${AppLink.hex(e.bytes)} refused, no app walk")
+                    Log.i(TAG, "app: <- $c (${AppLink.hex(e.bytes)}) in ${m?.state ?: "no app walk"}")
                     m?.command(c) ?: listOf(AppMode.Do.Notify(FtmsCodec.CONTROL_POINT,
                         FtmsCodec.response(c.op, FtmsCodec.RESULT_NOT_PERMITTED)))
                 }
@@ -611,11 +611,13 @@ class MainActivity : Activity() {
                 redraw = true
             }
             is AppMode.Do.Speed -> {
+                Log.i(TAG, "app: speed ${"%.2f".format(d.kph)} km/h")
                 targetKph = paceKph(d.kph)
                 pendingWrite = (pendingWrite ?: emptyMap()) + (FitPro.Field.KPH to targetKph)
                 redraw = true
             }
             is AppMode.Do.Incline -> {
+                Log.i(TAG, "app: incline ${"%.1f".format(d.grade)}%")
                 inclineAuto = false
                 levelling = false
                 targetGrade = d.grade
@@ -631,7 +633,17 @@ class MainActivity : Activity() {
                 finishWorkout()
                 redraw = true
             }
-            is AppMode.Do.Notify -> appLink?.notify(d.uuid, d.bytes)
+            is AppMode.Do.Notify -> {
+                // Responses to the app's own commands are routine; what STRIDE
+                // tells it of its own accord is what explains the app's screen.
+                if (d.uuid != FtmsCodec.CONTROL_POINT) Log.i(TAG, "app: -> " + when (d.uuid) {
+                    FtmsCodec.MACHINE_STATUS -> "status " + FtmsCodec.statusName(d.bytes)
+                    FtmsCodec.TRAINING_STATUS -> "training " +
+                        (if (d.bytes.getOrNull(1)?.toInt() == FtmsCodec.TRAINING_MANUAL) "manual" else "idle")
+                    else -> "%04X ${AppLink.hex(d.bytes)}".format(d.uuid)
+                })
+                appLink?.notify(d.uuid, d.bytes)
+            }
             is AppMode.Do.Log -> Log.i(TAG, "app: ${d.line}")
         }
         if (redraw) repaint()

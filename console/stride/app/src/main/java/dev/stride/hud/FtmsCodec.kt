@@ -101,6 +101,19 @@ object FtmsCodec {
     fun statusTargetIncline(grade: Double): ByteArray =
         ByteArray(3).also { it[0] = 0x06; le16(it, 1, (grade * 10).roundToInt()) }
 
+    /** A Fitness Machine Status, in words, for the log. */
+    fun statusName(b: ByteArray): String {
+        val u = { at: Int -> (b[at].toInt() and 0xFF) or ((b[at + 1].toInt() and 0xFF) shl 8) }
+        return when (b[0].toInt() and 0xFF) {
+            0x02 -> if (b.size > 1 && b[1].toInt() == 2) "paused by user" else "stopped by user"
+            0x03 -> "safety key"
+            0x04 -> "started by user"
+            0x05 -> if (b.size >= 3) "speed ${"%.2f".format(u(1) / 100.0)} km/h" else "speed"
+            0x06 -> if (b.size >= 3) "incline ${"%.1f".format(u(1).toShort() / 10.0)}%" else "incline"
+            else -> AppLink.hex(b)
+        }
+    }
+
     /** Control Point response: 0x80, the op it answers, the result. */
     fun response(op: Int, result: Int): ByteArray =
         byteArrayOf(OP_RESPONSE.toByte(), op.toByte(), result.toByte())
@@ -108,15 +121,17 @@ object FtmsCodec {
     // ---- Control Point, decoded ---------------------------------------------
 
     sealed class Command(val op: Int) {
-        object RequestControl : Command(OP_REQUEST_CONTROL)
-        object Reset : Command(OP_RESET)
+        object RequestControl : Command(OP_REQUEST_CONTROL) { override fun toString() = "RequestControl" }
+        object Reset : Command(OP_RESET) { override fun toString() = "Reset" }
         data class SetSpeed(val kph: Double) : Command(OP_SET_SPEED)
         data class SetIncline(val grade: Double) : Command(OP_SET_INCLINE)
-        object Start : Command(OP_START)
-        object Stop : Command(OP_STOP)
-        object Pause : Command(OP_STOP)
+        object Start : Command(OP_START) { override fun toString() = "Start" }
+        object Stop : Command(OP_STOP) { override fun toString() = "Stop" }
+        object Pause : Command(OP_STOP) { override fun toString() = "Pause" }
         /** Anything else, or a known op with the wrong length. */
-        class Other(op: Int, val invalid: Boolean) : Command(op)
+        class Other(op: Int, val invalid: Boolean) : Command(op) {
+            override fun toString() = "Other(op ${"%02X".format(op)})"
+        }
     }
 
     fun decode(b: ByteArray): Command {
