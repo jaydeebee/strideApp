@@ -134,11 +134,31 @@ outside it, `CP` messages are answered with operation failed, and the belt never
 | State | Screen | Belt |
 |---|---|---|
 | **Waiting** | "Start your training app" (bridge connected, no app yet), or "Bridge not connected" | Stopped. Clock at 0:00 |
-| **Ready** | "<app> connected, start your workout in the app" | Stopped |
+| **Ready** | "Training app connected, start your workout in the app" | Stopped |
 | **Running** | The usual walk screen, marked as driven by the app | Follows the app |
 | **Held** | **"Press START to resume"** and why: stopped by you, or by the safety key | Stopped |
-| **Lost** | "<app> disconnected, belt stopped", or "Bridge lost, belt stopped" | Stopped |
+| **Lost** | "Training app disconnected, belt stopped", or "Bridge lost, belt stopped", with **Continue without app** and **End** | Stopped |
 | **Ended** | Summary | Stopped |
+
+The phone does not tell the bridge which app is connecting, so the screen says "training app"
+rather than a name.
+
+### While running
+
+A Bridge walk is a Casual walk that the app drives:
+
+- **The same walk screen and data** as a Casual walk: time, distance, pace, incline, heart rate,
+  the graph. A small "Driven by app" marker says who sets the speed.
+- **STRIDE does not drive the belt itself.** Heart-rate zone control, plan steps and coach speed
+  suggestions are off; two drivers would fight. Heart rate is still shown and recorded.
+- **The on-screen and console speed and incline controls still work.** A change made with them is
+  a hand change (rule 7).
+- **The clock follows the walk:** it starts at the app's Start, stops while Held or Lost, and the
+  walk ends at the app's Stop, or at End.
+- **After Lost,** Continue without app turns it into an ordinary Casual walk from where it stands;
+  End goes to the summary.
+- **The summary and History** are a Casual walk's, recorded as their own kind ("App"), so walks
+  driven by an app's plan aren't compared with your own Casual walks for records.
 
 ### Rules
 
