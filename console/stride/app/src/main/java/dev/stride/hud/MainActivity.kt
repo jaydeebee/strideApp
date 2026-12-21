@@ -3646,6 +3646,19 @@ class MainActivity : Activity() {
         val pulse = pulseNow(v[FitPro.Field.PULSE]?.toInt() ?: 0)
 
         if (Session.isMoving(session)) {
+            /* The board restarts its odometer when it goes through Idle. A
+               baseline taken before that (an App walk is chosen, and its
+               baseline taken, while the board still shows the last walk's
+               metres; the app's Start then leads with Idle) left everything
+               after it below the baseline, and a walk of 58 s was recorded as
+               0 m (2026-12-20). Counters going backwards mean a restart:
+               rebase, keeping whatever this walk had already covered. */
+            if (rawDistance + 0.5 < baseDistance + sessionDistance) {
+                Log.i(TAG, "board restarted its odometer (${"%.0f".format(rawDistance)} m, baseline " +
+                        "${"%.0f".format(baseDistance)} m) — rebasing, keeping ${"%.0f".format(sessionDistance)} m")
+                baseDistance = rawDistance - sessionDistance
+                baseCalories = rawCalories - sessionCalories
+            }
             sessionDistance = (rawDistance - baseDistance).coerceAtLeast(0.0)
             sessionCalories = (rawCalories - baseCalories).coerceAtLeast(0.0)
             if (speed > maxSpeed) maxSpeed = speed
