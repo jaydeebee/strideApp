@@ -13,7 +13,8 @@
  *   s <mph>   speed changed on the console     i <pct>  incline changed
  *   p         paused on the console            x        stopped on the console
  *   r         started/resumed on the console   k        safety key pulled
- *   l         control permission lost          ?        show state
+ *   l         control permission lost          d        drop the connection
+ *   ?         show state
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -23,7 +24,7 @@
 
 #include "driver/usb_serial_jtag.h"
 #include "esp_timer.h"
-#include "esp_vfs_usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -68,7 +69,7 @@
 static SemaphoreHandle_t lock;
 static uint16_t conn = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t own_addr_type;
-static uint16_t h_data, h_training, h_cp, h_status;
+static uint16_t h_data, h_training, h_cp, h_status, h_svc_changed;
 static bool sub_data, sub_training, sub_cp, sub_status;
 
 /* The simulated machine. */
@@ -109,6 +110,7 @@ static const char *chr_name(uint16_t handle) {
     if (handle == h_training) return "Training Status";
     if (handle == h_cp) return "Control Point";
     if (handle == h_status) return "Machine Status";
+    if (handle == h_svc_changed) return "Service Changed";
     return "?";
 }
 
@@ -377,6 +379,7 @@ static void advertise(void) {
 static void on_sync(void) {
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &own_addr_type);
+    ble_gatts_find_chr(BLE_UUID16_DECLARE(0x1801), BLE_UUID16_DECLARE(0x2A05), NULL, &h_svc_changed);
     uint8_t a[6] = {0};
     ble_hs_id_copy_addr(own_addr_type, a, NULL);
     logf_("advertising as \"%s\" (%02X:%02X:%02X:%02X:%02X:%02X)", DEVICE_NAME,
@@ -422,6 +425,9 @@ static void console_task(void *arg) {
         if (!fgets(line, sizeof line, stdin)) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
         line[strcspn(line, "\r\n")] = 0;
         if (!line[0]) continue;
+        /* Commands are one letter and maybe a number. Anything longer is
+         * stray text (the monitor's own messages arrive here on reconnect). */
+        if (strlen(line) > 12 || (line[1] && line[1] != ' ')) continue;
         char c = line[0];
         double v = atof(line + 1);
         xSemaphoreTake(lock, portMAX_DELAY);
@@ -475,6 +481,15 @@ static void console_task(void *arg) {
             send_training(TS_IDLE);
             continue;
         }
+        case 'd': {
+            uint16_t c2 = conn;
+            xSemaphoreGive(lock);
+            if (c2 == BLE_HS_CONN_HANDLE_NONE) { logf_("nothing connected"); continue; }
+            logf_("console: dropping the connection");
+            int rc = ble_gap_terminate(c2, BLE_ERR_REM_USER_CONN_TERM);
+            if (rc) logf_("! disconnect failed (%d)", rc);
+            continue;
+        }
         case 'l': {
             controlled = false;
             xSemaphoreGive(lock);
@@ -485,7 +500,7 @@ static void console_task(void *arg) {
         default:
             xSemaphoreGive(lock);
             if (c != '?') logf_("unknown command '%s'", line);
-            logf_("commands: s <mph>, i <pct>, p, x, r, k, l, ?");
+            logf_("commands: s <mph>, i <pct>, p, x, r, k, l, d, ?");
             show_state();
             continue;
         }
@@ -503,7 +518,7 @@ void app_main(void) {
 
     usb_serial_jtag_driver_config_t ucfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     usb_serial_jtag_driver_install(&ucfg);
-    esp_vfs_usb_serial_jtag_use_driver();
+    usb_serial_jtag_vfs_use_driver();
     setvbuf(stdin, NULL, _IONBF, 0);
 
     if (nimble_port_init() != ESP_OK) { logf_("! BLE init failed"); return; }
