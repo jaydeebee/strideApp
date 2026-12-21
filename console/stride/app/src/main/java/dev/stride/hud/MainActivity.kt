@@ -37,6 +37,11 @@ class MainActivity : Activity() {
     companion object {
         const val TAG = FitProConnection.TAG
 
+        /** Where treadmill fields may live, in the order they are tried. */
+        val DEVICE_CANDIDATES = listOf(
+            FitPro.Dev.TREADMILL, FitPro.Dev.INCLINE_TRAINER, FitPro.Dev.MAIN,
+        )
+
         /**
          * The one MainActivity driving the board. The manifest's singleTask
          * should make a second one impossible; this is the net under it,
@@ -255,8 +260,13 @@ class MainActivity : Activity() {
          */
         const val IDLE_STILL_MS = 4000L
 
-        /** Close enough to level to stop asking. The deck reports whole percent. */
+        /** Close enough to level to stop asking. The C1750 deck reports whole
+         *  percent; the X22i reports halves and settles at 0.5 coming down, so
+         *  half a percent counts as level. */
         const val LEVEL_GRADE = 0.5
+
+        /** Polls with the deck not moving before levelling gives up (5 s). */
+        const val LEVEL_STALL_POLLS = 25
 
         /* ---- the speed readout ------------------------------------------
          *
@@ -1241,6 +1251,9 @@ class MainActivity : Activity() {
     @Volatile internal var lastBoardMode: Int? = null
     /** The start command an IDLE has already been sent ahead of; see the poll loop. */
     private var idleLeadFor: Map<FitPro.Field, Double>? = null
+    /** What to queue once a detour through WorkoutMode=Results has landed:
+     *  the Idle it stands in for, plus anything that rode with it. */
+    private var afterResults: Map<FitPro.Field, Double>? = null
 
     /** Sticky safety-key alarm — see accumulate(). Cleared only by acknowledging. */
     @Volatile internal var dmkLatched = false
@@ -2442,7 +2455,13 @@ class MainActivity : Activity() {
         // zeroed here, which was right when a cool-down was a one-way trip
         // to the summary and nothing could come back out of it.
         if (targetKph > 0.0) pausedKph = targetKph
-        targetKph = paceKph(cfg.cooldownKph())
+        // Never faster than the walk already was. COOL DOWN pressed during a
+        // 2.0 km/h warm-up sped the belt up to the 3.2 km/h cool-down pace,
+        // which is the opposite of what the button says. Out of a pause the
+        // belt is stopped and there is no pace to compare, so it restarts at
+        // the cool-down pace as before.
+        val easeTo = cfg.cooldownKph()
+        targetKph = paceKph(if (targetKph > 0.0) minOf(easeTo, targetKph) else easeTo)
         rampReason = "cooldown"
         // Put the machine back how you'd want to find it. Incline is the one
         // setting that persists otherwise, and starting the next walk on
@@ -2981,7 +3000,7 @@ class MainActivity : Activity() {
     }
 
     private fun pollLoop() {
-        if (!board.resolveDeviceId()) { Log.e(TAG, "board did not answer on 4 or 2"); return }
+        if (!board.resolveDeviceId()) { Log.e(TAG, "board did not answer on any of $DEVICE_CANDIDATES"); return }
         // Before anything else. A locked board refuses reads too, so limits,
         // telemetry and every workout command all depend on this.
         board.unlockWithRetries()
@@ -3063,7 +3082,16 @@ class MainActivity : Activity() {
                                queued.getValue(FitPro.Field.WORKOUT_MODE))
             }
 
+            /* A queued mode change goes ahead of the deck and the fan.
+             * finishWorkout levels the deck and then queues Pause; with
+             * enforceLevel first, the Pause waited for the deck. Ending a walk
+             * on 3% on the X22i (2026-12-13) left the belt running 3.5 s,
+             * until enforceStopped saw it move. Other queued writes (the
+             * cool-down's speed steps) still wait, so they cannot starve the
+             * levelling. */
+            val modeQueued = queued?.containsKey(FitPro.Field.WORKOUT_MODE) == true
             val writes = guard.enforceStopped(guard.beltStillKph())
+                ?: (if (modeQueued) queued else null)
                 ?: guard.enforceLevel(lastActualGrade)
                 ?: guard.enforceFanOff()
                 ?: queued
@@ -3119,9 +3147,59 @@ class MainActivity : Activity() {
                 // Log the first few and then every hundredth — a persistent
                 // reject reason is a real signal, a lone one is just noise.
                 if (rejects < 5 || rejects % 100 == 0) {
-                    Log.w(TAG, "dropped frame ($why): ${FitPro.hex(reply)}")
+                    // Name what was sent: a refused write is only diagnosable
+                    // if the log says which transition the board turned down.
+                    val sent = writes?.entries?.joinToString(prefix = " sent {", postfix = "}") {
+                        "${it.key.name}=${it.value}"
+                    } ?: ""
+                    Log.w(TAG, "dropped frame ($why)$sent: ${FitPro.hex(reply)}")
                 }
                 rejects++
+
+                // The X22i refuses every speed write while paused, and a
+                // paused belt is already stopped, so KPH=0 there has nothing
+                // left to do. Retrying it stalled the queue for three seconds
+                // after every STOP, and riding in one frame with
+                // finishWorkout's GRADE=0 it took the deck-levelling command
+                // down with it. Drop it and send whatever came with it alone.
+                // Only on an actual refusal, so a board that accepts the write
+                // in pause (the C1750) never gets here.
+                if (why == "status:failed" && lastBoardMode == FitPro.Mode.PAUSE &&
+                    queued != null && writes === queued &&
+                    queued[FitPro.Field.KPH] == 0.0) {
+                    val without = queued - FitPro.Field.KPH
+                    Log.i(TAG, "board is paused and refuses speed writes; the belt is " +
+                            "already stopped, so dropping KPH=0" +
+                            if (without.isEmpty()) "" else
+                                " and resending ${without.keys.joinToString { it.name }} alone")
+                    pendingWrite = without.ifEmpty { null }
+                    writeTries = 0
+                    repaint(boardOk = false)
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
+
+                // The X22i also refuses Pause -> Idle, so a paused board was
+                // left paused between walks. It does accept Pause -> Results
+                // -> Idle (probe experiment, 2026-12-08), which is
+                // presumably ICON's own post-workout path. Take that detour,
+                // only after an actual refusal, so a board that goes straight
+                // to idle (the C1750) never sees a Results write. A KPH=0
+                // riding along is dropped: the belt is stopped in all three
+                // modes, and the paused board refuses it anyway.
+                if (why == "status:failed" && lastBoardMode == FitPro.Mode.PAUSE &&
+                    queued != null && writes === queued && queued.size == 1 &&
+                    queued[FitPro.Field.WORKOUT_MODE] == FitPro.Mode.IDLE.toDouble()) {
+                    val carried = (rest ?: emptyMap()).filterKeys { it != FitPro.Field.KPH }
+                    Log.i(TAG, "board refuses idle from pause; going pause -> results -> idle")
+                    afterResults = carried +
+                        (FitPro.Field.WORKOUT_MODE to FitPro.Mode.IDLE.toDouble())
+                    pendingWrite = mapOf(FitPro.Field.WORKOUT_MODE to FitPro.Mode.RESULTS.toDouble())
+                    writeTries = 0
+                    repaint(boardOk = false)
+                    Thread.sleep(POLL_MS)
+                    continue
+                }
 
                 // A write the board will never accept must not be retried for
                 // ever. pendingWrite is deliberately kept until a frame lands,
@@ -3135,7 +3213,8 @@ class MainActivity : Activity() {
                     writeTries++
                     if (writeTries > WRITE_TRIES) {
                         Log.w(TAG, "giving up on a write the board keeps refusing ($why): " +
-                                   queued.keys.joinToString { it.name })
+                                   queued.entries.joinToString { "${it.key.name}=${it.value}" } +
+                                   " (board mode ${lastBoardMode?.let { FitPro.Mode.name(it) }})")
                         // A refused mode change must not take the rest of the
                         // command down with it. The speed still wants sending.
                         pendingWrite = rest
@@ -3155,6 +3234,10 @@ class MainActivity : Activity() {
             }
             board.boardLocked = false
             writeTries = 0
+            // Log the head of every run of refusals, not just the session's
+            // first five: those were spent on the first STOP, which hid every
+            // refusal after it.
+            rejects = 0
 
             // Only now is the queued write known to have landed. Clearing it
             // before the exchange is what lost the deck-levelling command on
@@ -3167,7 +3250,16 @@ class MainActivity : Activity() {
             // the command rather than clearing the queue — the speed that was
             // asked for alongside it still has to be sent, on the very next
             // poll, now that the board is in a state that will accept it.
-            if (queued != null && writes === queued) pendingWrite = rest
+            if (queued != null && writes === queued) {
+                pendingWrite = rest
+                // The Results detour has landed: now the Idle it stood in for.
+                val next = afterResults
+                if (next != null &&
+                    queued[FitPro.Field.WORKOUT_MODE] == FitPro.Mode.RESULTS.toDouble()) {
+                    afterResults = null
+                    pendingWrite = next
+                }
+            }
 
             val v = FitPro.parse(reply, READS).filter { (f, value) ->
                 // Reject anything outside what the machine says it can do.
@@ -3359,7 +3451,7 @@ class MainActivity : Activity() {
         }
         val incline = v[FitPro.Field.ACTUAL_INCLINE] ?: 0.0
         lastActualGrade = incline
-        if (guard.levelNags > 0 && Math.abs(incline) < LEVEL_GRADE) {
+        if (guard.levelNags > 0 && Math.abs(incline) <= LEVEL_GRADE) {
             Log.i(TAG, "deck confirmed level after ${guard.levelNags} nag(s)")
             guard.levelNags = 0
         }

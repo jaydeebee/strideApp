@@ -14,6 +14,7 @@ import dev.stride.hud.MainActivity.Companion.SLIP_SETTLE_MS
 import dev.stride.hud.MainActivity.Companion.SLIP_MIN_MS
 import dev.stride.hud.MainActivity.Companion.MAX_STEP_MS
 import dev.stride.hud.MainActivity.Companion.LEVEL_GRADE
+import dev.stride.hud.MainActivity.Companion.LEVEL_STALL_POLLS
 import dev.stride.hud.MainActivity.Companion.IDLE_STILL_MS
 import dev.stride.hud.MainActivity.Companion.IDLE_ODO_METRES
 import dev.stride.hud.MainActivity.Companion.FAN_OFF_NAGS
@@ -158,6 +159,10 @@ class BeltGuard(private val a: MainActivity) {
     }
 
     @Volatile internal var levelNags = 0
+
+    /** The grade at the last levelling nag, and how many nags it has held. */
+    private var levelLastGrade = Double.NaN
+    private var levelStalled = 0
 
     internal var missingSpeedPolls = 0
     internal var speedProbed = false
@@ -384,7 +389,21 @@ class BeltGuard(private val a: MainActivity) {
             a.levelling = false
             return null
         }
-        if (Math.abs(actualGrade) < LEVEL_GRADE) { a.levelling = false; return null }
+        if (Math.abs(actualGrade) <= LEVEL_GRADE) { a.levelling = false; return null }
+        /* A deck that has stopped moving short of level will not be argued
+         * there. The X22i, paused, parked at 0.5% and was told "level" at 5 Hz
+         * for minutes; since this outranks queued writes, the walk's
+         * Results -> Idle sat behind it the whole time. Every levelling starts
+         * with levelNags at 0, which is where the stall count starts too. */
+        if (levelNags == 0) { levelLastGrade = Double.NaN; levelStalled = 0 }
+        if (actualGrade == levelLastGrade) levelStalled++ else levelStalled = 0
+        levelLastGrade = actualGrade
+        if (levelStalled >= LEVEL_STALL_POLLS) {
+            Log.w(TAG, "deck stuck at ${"%.1f".format(actualGrade)}% after " +
+                    "$levelNags nag(s) — giving up on levelling")
+            a.levelling = false
+            return null
+        }
         levelNags++
         if (levelNags == 1 || levelNags % 25 == 0) {
             // "after the walk" no longer: this also runs through the
@@ -625,7 +644,7 @@ class BeltGuard(private val a: MainActivity) {
      */
     internal fun probeSpeed() {
         Log.i(TAG, "--- speed probe: ActualKph reads 0 while the belt is moving ---")
-        for (dev in listOf(FitPro.Dev.TREADMILL, FitPro.Dev.MAIN, FitPro.Dev.SPEED)) {
+        for (dev in MainActivity.DEVICE_CANDIDATES + FitPro.Dev.SPEED) {
             val reply = a.conn.exchange(FitPro.readWrite(dev, SPEED_PROBE))
             if (reply == null) { Log.i(TAG, "  dev $dev: no reply"); continue }
             val why = FitPro.rejectReason(reply, SPEED_PROBE)
