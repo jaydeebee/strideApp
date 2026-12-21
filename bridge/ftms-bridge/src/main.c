@@ -112,7 +112,8 @@ static bool cfg_save_port(int port) {
 
 static void cfg_show(void) {
     logf_("ssid   %s", cfg.ssid[0] ? cfg.ssid : "(not set)");
-    logf_("pass   %s", cfg.pass[0] ? "(set)" : "(not set)");
+    if (cfg.pass[0]) logf_("pass   (set, %d characters)", (int)strlen(cfg.pass));
+    else logf_("pass   (not set)");
     logf_("host   %s", cfg.host[0] ? cfg.host : "(not set)");
     logf_("port   %d", cfg.port);
     logf_("secret %s", cfg.secret[0] ? "(set)" : "(not set)");
@@ -169,10 +170,24 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        static int last_reason, attempts;
         bool was = xEventGroupGetBits(wifi_events) & WIFI_UP;
         xEventGroupClearBits(wifi_events, WIFI_UP);
         wifi_event_sta_disconnected_t *d = data;
-        if (was) logf_("wifi: disconnected (reason %d), reconnecting", d->reason);
+        attempts = was ? 0 : attempts + 1;
+        /* Say why, when the reason changes and every 10th try after. */
+        if (was || d->reason != last_reason || attempts % 10 == 0) {
+            const char *why =
+                d->reason == WIFI_REASON_NO_AP_FOUND ? "network not found (2.4 GHz only)" :
+                d->reason == WIFI_REASON_AUTH_FAIL ||
+                d->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                d->reason == WIFI_REASON_HANDSHAKE_TIMEOUT ? "wrong password?" :
+                d->reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY ? "network security not supported" :
+                "";
+            logf_("wifi: %s (reason %d%s%s), retrying", was ? "disconnected" : "could not connect",
+                  d->reason, why[0] ? ", " : "", why);
+        }
+        last_reason = d->reason;
         vTaskDelay(pdMS_TO_TICKS(1000));
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
