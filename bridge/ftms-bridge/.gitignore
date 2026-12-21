@@ -1,0 +1,4 @@
+.pio/
+sdkconfig.tinys3
+logs/
+compile_commands.json
