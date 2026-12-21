@@ -241,7 +241,14 @@ class AppMode(
                     // held, whatever the reason.
                     state = State.HELD
                     heldBy = if (key) HeldBy.KEY else HeldBy.PERSON
-                    status(out, if (key) FtmsCodec.statusSafetyKey() else FtmsCodec.statusPausedByUser())
+                    // The key is told to the app as a pause, not as the key
+                    // (03). Runna raises a safety-key dialog on 03 that
+                    // nothing in FTMS can clear: there is no "key back" event,
+                    // and after STRIDE resumed, Runna resumed too but left the
+                    // dialog up for good (2026-12-20). STRIDE's own screen
+                    // still says it was the key, and still wants it back and
+                    // acknowledged before anything moves.
+                    status(out, FtmsCodec.statusPausedByUser())
                 }
                 moving -> handChanges(kph, grade, out)
             }

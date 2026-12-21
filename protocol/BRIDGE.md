@@ -203,11 +203,15 @@ A Bridge walk is a Casual walk that the app drives:
 9. **Events the app should hear about** go out as Fitness Machine Status:
    - screen STOP or console STOP (Held): **paused by the user, `02 02`**;
    - End: **stopped by the user, `02 01`**;
-   - safety key: `03`;
+   - safety key: **also paused by the user, `02 02`**, not `03`. *OBSERVED* (2026-12-20, on the
+     treadmill): on `03` Runna raises a safety-key dialog that FTMS has no way to clear. After the
+     key was back and STRIDE resumed, Runna resumed too (it said "resuming" and sent its speed) but
+     the dialog stayed up until the workout was ended. STRIDE's own screen still names the key, and still wants it back and acknowledged;
    - START: started or resumed by the user, `04`.
 
    *OBSERVED:* Runna answers `02 01` by ending its workout (it sends Stop), and answers `02 02`
-   or `03` by pausing (1.0 km/h). So a stop that STRIDE means to be resumable must be reported as
+   or `03` by pausing (1.0 km/h). After `04` it sends incline 0 % and 1.6 km/h, which are obeyed:
+   the app's speed is honoured (the owner, 2026-12-20), even where it is slower than the walk was. So a stop that STRIDE means to be resumable must be reported as
    a pause.
 
 ## Open questions

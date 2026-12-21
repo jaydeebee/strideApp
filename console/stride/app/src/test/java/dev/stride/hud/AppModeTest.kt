@@ -100,11 +100,13 @@ class AppModeTest {
         assertEquals(listOf("Speed(kph=1.6)", "2ADA:05A000"), acts(cp("02A000")))
     }
 
-    @Test fun theSafetyKeyIsReportedAsTheKey() {
+    @Test fun theSafetyKeyIsReportedAsAPause() {
         running()
         val d = m.observe(moving = false, ended = false, key = true, kph = 0.0, grade = 0.0)
-        assertEquals(listOf("2ADA:03"), acts(d))
+        // Not 03: Runna's safety-key dialog cannot be cleared over FTMS.
+        assertEquals(listOf("2ADA:0202"), acts(d))
         assertEquals(AppMode.HeldBy.KEY, m.heldBy)
+        assertEquals("Safety key. Press START to resume", m.line())
     }
 
     @Test fun runnasOwnPauseAndResume() {
