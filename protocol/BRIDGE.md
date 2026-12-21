@@ -24,8 +24,7 @@ So any board with Bluetooth LE and Wi-Fi can be a bridge, and every bridge behav
 
 ## Transport
 
-- STRIDE listens on TCP. The bridge connects to it. The port is configurable; the default is to be
-  decided.
+- STRIDE listens on TCP. The bridge connects to it. The port is configurable; the default is 5741.
 - STRIDE's address is configured on the bridge for now (a DHCP reservation keeps it stable).
   Discovery, such as mDNS, comes later.
 - One bridge connection at a time. A second connection is refused while one is authenticated.
@@ -42,7 +41,8 @@ bridge answers with an HMAC, so the secret never crosses the network.
 ```
 STRIDE → bridge   STRIDE <proto> <nonce>        nonce: 16 random bytes, hex
 bridge → STRIDE   HELLO <proto> <firmware> <mac>
-                  mac = HMAC-SHA256(secret, nonce), hex
+                  mac = HMAC-SHA256(key = the secret's UTF-8 bytes,
+                                    message = the nonce's 16 bytes), hex
 STRIDE → bridge   OK
              or   DENY <reason>                 then STRIDE closes the connection
 ```
@@ -111,7 +111,10 @@ The bridge holds the table. STRIDE supplies the contents.
 
 ## What the bridge does on its own
 
-Three things, because each one can only be done at the radio:
+Four things, because each one can only be done at the radio:
+
+0. **It advertises only while STRIDE is reachable** and has supplied the Feature value, so an app
+   never connects to a bridge with nothing behind it.
 
 1. **It never drops the app's Bluetooth link because of anything on the network side.**
    *OBSERVED:* Runna does not reconnect mid-workout. After a dropped link it shows "Searching for
@@ -196,8 +199,7 @@ A Bridge walk is a Casual walk that the app drives:
 - How Runna reacts to the bridge reporting "stopped" while its link to STRIDE is down (bridge
   rule 2).
 - Whether the app's 1.0 km/h pause should become a real stop (STRIDE rule 2).
-- Default port, and how the secret is entered on the bridge (serial console, then stored in NVS,
-  is the likely first answer).
+- How the secret gets onto the bridge beyond the serial console (`set secret`, stored in NVS).
 - Discovery instead of a configured address.
 - Other apps (Zwift, Kinomap) may use the control handshake and read the ranges; worth a sniffer
   session each before claiming support.
