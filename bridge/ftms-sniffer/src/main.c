@@ -78,6 +78,11 @@ static int last_kph_x100; /* speed to resume at */
 static int grade_x10;
 static bool running;
 static bool controlled; /* the app holds control */
+/* The app's workout, as Training Status reports it: begun by the app's
+ * Start, ended by its Stop or by the link dropping. Deliberately not the
+ * belt: Runna only attaches to a machine reporting Idle, so a reconnecting
+ * Runna must see Idle even though the belt is still turning. */
+static bool app_session;
 static double distance_m;
 static uint32_t elapsed_s;
 
@@ -146,8 +151,11 @@ static void send_status(const uint8_t *b, int n, const char *what) {
     notify(h_status, sub_status, b, n, false);
 }
 
-static void send_training(uint8_t status) {
-    uint8_t b[2] = {0x00, status};
+static void set_session(bool on, const char *why) {
+    if (app_session == on) return;
+    app_session = on;
+    logf_("  training status now %s (%s)", on ? "Manual Mode" : "Idle", why);
+    uint8_t b[2] = {0x00, on ? TS_MANUAL : TS_IDLE};
     notify(h_training, sub_training, b, 2, false);
 }
 
@@ -208,7 +216,7 @@ static void control_point(const uint8_t *b, int n) {
         last_kph_x100 = kph_x100;
         logf_("   belt now %.2f mph", mph(kph_x100));
         xSemaphoreGive(lock);
-        send_training(TS_MANUAL);
+        set_session(true, "the app started");
         goto respond;
     case 0x08: {
         uint8_t p = n > 1 ? b[1] : 0;
@@ -217,7 +225,7 @@ static void control_point(const uint8_t *b, int n) {
         kph_x100 = 0;
         if (p == 1) { elapsed_s = 0; distance_m = 0; }
         xSemaphoreGive(lock);
-        send_training(TS_IDLE);
+        if (p != 2) set_session(false, "the app stopped");
         goto respond;
     }
     default:
@@ -259,7 +267,7 @@ static int chr_access(uint16_t c, uint16_t attr, struct ble_gatt_access_ctxt *ct
             break;
         case UUID_TRAINING_STATUS:
             b[0] = 0x00;
-            b[1] = running ? TS_MANUAL : TS_IDLE;
+            b[1] = app_session ? TS_MANUAL : TS_IDLE;
             n = 2;
             break;
         case UUID_TREADMILL_DATA:
@@ -328,6 +336,11 @@ static int gap_event(struct ble_gap_event *e, void *arg) {
         conn = BLE_HS_CONN_HANDLE_NONE;
         sub_data = sub_training = sub_cp = sub_status = false;
         controlled = false;
+        if (app_session) {
+            app_session = false;
+            logf_("  training status now Idle (link dropped); belt stays %s at %.2f mph",
+                  running ? "running" : "stopped", mph(kph_x100));
+        }
         advertise();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE: {
@@ -412,9 +425,9 @@ static void tick_task(void *arg) {
 /* ---- the console: the person on the belt -------------------------------- */
 
 static void show_state(void) {
-    logf_("state: %s, %.2f mph, %.1f%%, %.0f m, %lus, app %s control; subscribed:%s%s%s%s",
+    logf_("state: %s, %.2f mph, %.1f%%, %.0f m, %lus, app session %s, app %s control; subscribed:%s%s%s%s",
           running ? "running" : "stopped", mph(kph_x100), grade_x10 / 10.0, distance_m,
-          (unsigned long)elapsed_s, controlled ? "has" : "does not have",
+          (unsigned long)elapsed_s, app_session ? "on" : "off", controlled ? "has" : "does not have",
           sub_data ? " data" : "", sub_training ? " training" : "",
           sub_cp ? " control-point" : "", sub_status ? " status" : "");
 }
@@ -458,7 +471,6 @@ static void console_task(void *arg) {
             logf_("console: %s pressed", c == 'p' ? "PAUSE" : "STOP");
             uint8_t s[2] = {0x02, c == 'p' ? 0x02 : 0x01};
             send_status(s, 2, c == 'p' ? "paused by the user" : "stopped by the user");
-            send_training(TS_IDLE);
             continue;
         }
         case 'r': {
@@ -468,7 +480,6 @@ static void console_task(void *arg) {
             logf_("console: START pressed, belt %.2f mph", mph(kph_x100));
             uint8_t s[1] = {0x04};
             send_status(s, 1, "started by the user");
-            send_training(TS_MANUAL);
             continue;
         }
         case 'k': {
@@ -478,7 +489,6 @@ static void console_task(void *arg) {
             logf_("console: safety key pulled");
             uint8_t s[1] = {0x03};
             send_status(s, 1, "stopped by the safety key");
-            send_training(TS_IDLE);
             continue;
         }
         case 'd': {
