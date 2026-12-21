@@ -300,6 +300,10 @@ data class Snapshot(
     val planPeakIncline: Double = 0.0,
     /** The coach's closing line, ready before the summary appears. */
     val summaryLine: String = "",
+    /** An app-driven walk's state (AppMode.State, lower case), or "" for any
+     *  other walk; and the line the screen shows for it. */
+    val app: String = "",
+    val appLine: String = "",
     /** Plan time wrapped into the current lap. Equals elapsed unless looping. */
     val planElapsed: Double = 0.0,
     /** A casual run's target — "time", "distance" or "clock" — or "" for none,
@@ -483,6 +487,8 @@ data class Snapshot(
         append("\"planClimbM\":${"%.0f".format(planClimbM)},")
         append("\"planPeakIncline\":${"%.1f".format(planPeakIncline)},")
         append("\"summaryLine\":\"${esc(summaryLine)}\",")
+        append("\"app\":\"${esc(app)}\",")
+        append("\"appLine\":\"${esc(appLine)}\",")
         append("\"planElapsed\":${"%.0f".format(planElapsed)},")
         append("\"target\":\"${esc(target)}\",")
         append("\"targetLeft\":${"%.0f".format(targetLeft)},")

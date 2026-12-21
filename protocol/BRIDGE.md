@@ -1,6 +1,9 @@
 # The STRIDE bridge protocol
 
-**Status: DRAFT, nothing implemented yet.** This describes how a small Bluetooth board (the
+**Status: implemented, not yet walked with an app.** The bridge firmware is `bridge/ftms-bridge`;
+STRIDE's side is `AppLink.kt` (the link), `FtmsCodec.kt` (the bytes) and `AppMode.kt` (the rules
+below), wired into the walk as the **App** choice on the start screen. Port and secret are under
+Settings → Treadmill → Training app bridge. This describes how a small Bluetooth board (the
 "bridge") lets a fitness app drive the treadmill through STRIDE. Everything marked **OBSERVED** was
 seen with Runna against the sniffer in `bridge/ftms-sniffer` on 2026-12-20. Everything else is
 design and may change.
@@ -133,7 +136,7 @@ Four things, because each one can only be done at the radio:
 
 ## What STRIDE does: Bridge mode
 
-Bridge mode is a walk type next to Casual and HIIT. It is the only mode that listens to the bridge;
+Bridge mode ("App" on the start screen, so as not to be confused with 1h8's `Bridge.kt`, the WebView's JavaScript interface) is a walk type next to Casual and HIIT. It is the only mode that listens to the bridge;
 outside it, `CP` messages are answered with operation failed, and the belt never moves for an app.
 
 ### States

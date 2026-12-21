@@ -505,6 +505,138 @@ class MainActivity : Activity() {
      *  treadmill's own START with the same RESUME the screen gives. */
     private val bridge by lazy { Bridge(this) }
 
+    /* ---- a walk driven by a training app, through an FTMS bridge ----------
+     *
+     * protocol/BRIDGE.md. [appLink] is the TCP link to the bridge board, up
+     * whenever a secret is set; [appMode] the rules of one app walk, present
+     * only while one is in progress. The link's events arrive on its own
+     * threads and are queued for the poll thread, so everything that touches
+     * the belt happens on that one thread, in poll order. */
+    @Volatile internal var appLink: AppLink? = null
+    @Volatile internal var appMode: AppMode? = null
+    /** The bridge's last word, kept between app walks to seed the next. */
+    @Volatile private var bridgeUp = false
+    @Volatile private var bridgeApp = false
+    private val appEvents = java.util.concurrent.ConcurrentLinkedQueue<AppLink.Event>()
+    @Volatile private var appDetachAsked = false
+    private var appDataAt = 0L
+
+    internal fun startAppLink() {
+        appLink?.stop()
+        bridgeUp = false; bridgeApp = false
+        val l = AppLink(cfg.appPort(), { cfg.appSecret() }, { appEvents.add(it) }, { Log.i(TAG, it) })
+        l.value(FtmsCodec.FEATURE, FtmsCodec.feature())
+        l.value(FtmsCodec.SPEED_RANGE, FtmsCodec.speedRange(minKph, maxKph))
+        l.value(FtmsCodec.INCLINE_RANGE, FtmsCodec.inclineRange(minGrade, maxGrade))
+        l.value(FtmsCodec.TRAINING_STATUS, FtmsCodec.trainingStatus(FtmsCodec.TRAINING_IDLE))
+        appLink = l
+        l.start()
+    }
+
+    /** A new app walk, told what the bridge already knows. Any thread. */
+    internal fun startAppWalk() {
+        val m = AppMode({ minKph }, { maxKph }, { minGrade }, { maxGrade })
+        if (bridgeUp) m.link(true)
+        if (bridgeApp) m.appConnected()
+        appDetachAsked = false
+        appMode = m
+        appLink?.notify(FtmsCodec.TRAINING_STATUS, FtmsCodec.trainingStatus(FtmsCodec.TRAINING_IDLE))
+        Log.i(TAG, "app walk: ${m.line()}")
+    }
+
+    /** "Continue without app", from the screen. Done on the poll thread. */
+    internal fun askDetachApp() { appDetachAsked = true }
+
+    /** The snapshot's view of an app walk: its state, and its line. */
+    private fun appState(): String =
+        appMode?.state?.takeIf { it != AppMode.State.DETACHED }?.name?.lowercase() ?: ""
+    private fun appLine(): String = if (appState().isEmpty()) "" else appMode?.line() ?: ""
+
+    /** Poll thread, once a poll: the bridge's news, the walk as it stands,
+     *  and a second's Treadmill Data. */
+    private fun appTick() {
+        val link = appLink ?: return
+        while (true) {
+            val e = appEvents.poll() ?: break
+            val m = appMode
+            val acts: List<AppMode.Do> = when (e) {
+                is AppLink.Event.LinkUp -> { bridgeUp = true; m?.link(true) }
+                is AppLink.Event.LinkDown -> { bridgeUp = false; bridgeApp = false; m?.link(false) }
+                is AppLink.Event.Advertising -> { bridgeApp = false; m?.advertising() }
+                is AppLink.Event.AppConnected -> { bridgeApp = true; m?.appConnected() }
+                is AppLink.Event.AppDisconnected -> { bridgeApp = false; m?.appDisconnected() }
+                is AppLink.Event.ControlPoint -> {
+                    val c = FtmsCodec.decode(e.bytes)
+                    if (m == null) Log.i(TAG, "app: ${AppLink.hex(e.bytes)} refused, no app walk")
+                    m?.command(c) ?: listOf(AppMode.Do.Notify(FtmsCodec.CONTROL_POINT,
+                        FtmsCodec.response(c.op, FtmsCodec.RESULT_NOT_PERMITTED)))
+                }
+                else -> null
+            } ?: emptyList()
+            applyApp(acts)
+        }
+        appMode?.let { m ->
+            if (appDetachAsked) {
+                appDetachAsked = false
+                applyApp(m.detach())
+                appMode = null
+                kind = "casual"
+                planName = ""
+                repaint()
+                return@let
+            }
+            applyApp(m.observe(
+                moving = Session.isMoving(session),
+                ended = session == Session.SUMMARY || session == Session.WELCOME,
+                key = dmk, kph = targetKph, grade = targetGrade))
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (link.up && now - appDataAt >= 1000L) {
+            appDataAt = now
+            val moving = Session.isMoving(session)
+            link.notify(FtmsCodec.TREADMILL_DATA, FtmsCodec.treadmillData(
+                if (moving) targetKph else 0.0, lastActualGrade, sessionDistance,
+                if (workout == WORKOUT) elapsedSec().toLong() else 0L))
+        }
+    }
+
+    /** Poll thread. What [AppMode] asked for, done to the belt and the link. */
+    private fun applyApp(acts: List<AppMode.Do>) {
+        var redraw = false
+        for (d in acts) when (d) {
+            is AppMode.Do.StartBelt -> {
+                Log.i(TAG, "app: start at ${"%.2f".format(d.kph)} km/h")
+                pausedKph = paceKph(d.kph)
+                bridge.resume()
+                redraw = true
+            }
+            is AppMode.Do.Speed -> {
+                targetKph = paceKph(d.kph)
+                pendingWrite = (pendingWrite ?: emptyMap()) + (FitPro.Field.KPH to targetKph)
+                redraw = true
+            }
+            is AppMode.Do.Incline -> {
+                inclineAuto = false
+                levelling = false
+                targetGrade = d.grade
+                pendingWrite = (pendingWrite ?: emptyMap()) + (FitPro.Field.GRADE to d.grade)
+                redraw = true
+            }
+            AppMode.Do.Hold -> {
+                Log.i(TAG, "app: belt held")
+                bridge.pause()
+            }
+            AppMode.Do.Finish -> {
+                Log.i(TAG, "app: the training app ended the workout")
+                finishWorkout()
+                redraw = true
+            }
+            is AppMode.Do.Notify -> appLink?.notify(d.uuid, d.bytes)
+            is AppMode.Do.Log -> Log.i(TAG, "app: ${d.line}")
+        }
+        if (redraw) repaint()
+    }
+
     /**
      * Into PAUSED with the timer held — what the screen's STOP and the
      * treadmill's own STOP have in common. The caller stops the belt, or
@@ -1383,8 +1515,13 @@ class MainActivity : Activity() {
 
             Settings.RESOLUTION -> applyResolution()
 
+            // The secret is read at each authentication, so only the port
+            // needs the listener restarted.
+            Settings.APP_PORT -> if (appLink != null) startAppLink()
+
             // A reset changes everything at once.
             "" -> {
+                if (appLink != null) startAppLink()
                 Thread { applyMqttSettings() }.start()
                 applyBrightness()
                 applyStrap()
@@ -3016,6 +3153,10 @@ class MainActivity : Activity() {
         // right way round: nothing can be walked in that state anyway, and the
         // settings screen still has a button.
         if (cfg.routeFetch()) routeSync.refresh("routes: boot")
+        // After readLimits, for the same reason: the ranges the app reads are
+        // this board's. Always listening; a bridge is refused until a secret
+        // is set, and outside an app walk its commands are refused.
+        startAppLink()
         mqtt.onMessage(mqtt.coachTopic, ::onCoachLine)
         mqtt.onMessage(mqtt.uiTopic, ::onUiCommand)
         mqtt.onMessage(mqtt.personsTopic, ::onPersons)
@@ -3318,6 +3459,7 @@ class MainActivity : Activity() {
             lastSnap = snap
             guard.watchSlip(snap)
             ftms.update(snap)
+            appTick()
             // Through repaint() rather than push(), so the session stamped on
             // the frame is the one that is true at the moment it is handed to
             // the page. A press lands on a WebView thread and can arrive
@@ -3703,6 +3845,8 @@ class MainActivity : Activity() {
             planClimbM = route?.climbM ?: 0.0,
             planPeakIncline = planSteps.maxOfOrNull { it.incline } ?: 0.0,
             summaryLine = summaryLine,
+            app = appState(),
+            appLine = appLine(),
             planElapsed = planElapsed,
             planLap = planLap,
             planLoops = planLoops,
@@ -3827,6 +3971,8 @@ class MainActivity : Activity() {
             // cannot show a segment number from the walk before this one.
             segment = if (steps.isEmpty() || stepIndex < 0) 0 else stepIndex + 1,
             summaryLine = summaryLine,
+            app = appState(),
+            appLine = appLine(),
             targetSpeed = targetKph,
             targetIncline = targetGrade,
             elapsed = elapsedSec(),
@@ -3905,6 +4051,7 @@ class MainActivity : Activity() {
         stepWarn.hide()
         running = false
         ftms.stop()
+        appLink?.stop()
         voice.close()
         mqtt.close()
         conn.close()

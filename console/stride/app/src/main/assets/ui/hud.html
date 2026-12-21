@@ -1393,6 +1393,8 @@ canvas.tpweeks{display:block}
    HUD that counts the phase down. Every size is explicit, because
    `button{}` sets 76px on everything and the console has no flexbox `gap`. */
 #step2 .pick{width:262px;margin:0 12px}
+/* Five choices (routes and the app both offered) on the narrower panel. */
+#step2 .picks.five .pick{width:212px;margin:0 8px}
 .hlist{width:1120px;height:430px;margin:26px auto 0;overflow-y:auto;
        -webkit-overflow-scrolling:touch;text-align:left}
 .hrow{position:relative;display:flex;align-items:center;height:92px;margin:0 0 10px;
@@ -1582,6 +1584,10 @@ canvas.tpweeks{display:block}
           <span class="name">Guided</span><span class="hint">the hill is handled for you</span></button>
         <button class="pick" id="pickHiit"><span class="glyph">🔥</span>
           <span class="name">HIIT</span><span class="hint">intervals you build</span></button>
+        <!-- A training app on a phone drives the belt, through the FTMS bridge
+             (protocol/BRIDGE.md). Offered only once a bridge secret is set. -->
+        <button class="pick" id="pickApp" style="display:none"><span class="glyph">📱</span>
+          <span class="name">App</span><span class="hint">your training app drives</span></button>
       </div>
     </div>
 
@@ -2226,6 +2232,10 @@ function pickWalker(name){
   Stride.setWalker(name);
   // Offered only when there is something behind it.
   $('pickRoutes').style.display = myRoutes().length ? '' : 'none';
+  let app = false;
+  try { app = !!Stride.appAvailable(); } catch (e) {}
+  $('pickApp').style.display = app ? '' : 'none';
+  $('pickApp').parentNode.classList.toggle('five', app && myRoutes().length > 0);
   showStep(2);
 }
 
@@ -3431,13 +3441,16 @@ tap($('pickCasual'), () => { planMode = 'casual'; tgtKind = 'standard';
 tap($('pickGuided'), () => { planMode = 'shapes'; chosenRoute = null; chosenLoop = false;
                              buildGuidedStep(); showStep(3); });
 tap($('pickRoutes'), () => { planMode = 'routes'; buildGuidedStep(); showStep(3); });
+/* Straight in: the app chooses everything else. The walk waits, paused at
+   0:00, for the app to connect and start. */
+tap($('pickApp'), () => { planMode = 'app'; armWalk(() => Stride.chooseApp()); });
 
 /* ---- History ---------------------------------------------------------------
    The walker's recorded walks (12 Dec 2026), read once from Stride.history when
    the screen opens. Nothing here touches the session or the belt. */
 const HIST_WEEKS = 12;
 const WEEK_MS = 7 * 86400000;
-const KIND_GLYPH = { casual: '🚶', route: '🗺️', guided: '⛰️', hiit: '🔥' };
+const KIND_GLYPH = { casual: '🚶', route: '🗺️', guided: '⛰️', hiit: '🔥', app: '📱' };
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -3679,6 +3692,9 @@ document.addEventListener('stride-settings-closed', buildPeople);
    starts it now, so there is no START — this slot is skip / pause / resume. */
 tap($('btnStart'), () => {
   closeFan();
+  /* An app walk resumes only from Held. Waiting for the app, or after
+     losing it, START here would run the belt for nobody. */
+  if (shownMode === 'paused' && shownApp && shownApp !== 'held') return;
   switch (shownMode){
     case 'warmup':   Stride.skipWarmup();  break;
     case 'cooldown': Stride.skipCooldown(); break;
@@ -3702,7 +3718,11 @@ tap($('btnStop'),  () => {
   // HIIT ends outright, so there is no cool-down countdown to show.
   if (!shownHiit) $('confirm').classList.add('show');
 });
-tap($('btnResume'), () => { $('confirm').classList.remove('show'); Stride.resume(); });
+tap($('btnResume'), () => {
+  $('confirm').classList.remove('show');
+  if (shownApp === 'lost') { Stride.appContinue(); return; }
+  Stride.resume();
+});
 tap($('btnEnd'),    () => { $('confirm').classList.remove('show'); Stride.end(); });
 tap($('btnDone'),   () => Stride.home());
 // The board only pulses mode 8 on removal, so we can't sense the key coming
@@ -3801,6 +3821,8 @@ tail.setAttribute('d', TRACK.pathD(0));
 const SCREENS = {welcome:'screenWelcome', warmup:'screenHud', running:'screenHud',
                  paused:'screenHud', cooldown:'screenHud', summary:'screenSummary'};
 let shownMode = null;
+/** The app walk's state as last drawn (AppMode.State, lower case), or "". */
+let shownApp = '';
 
 function showScreen(mode){
   if (mode === shownMode) return;
@@ -4881,6 +4903,11 @@ window.render = function(s){
         ? STRIDE.ZONES[cz].colour : 'transparent';
   }
 
+  shownApp = s.app || '';
+  if (!shownApp){
+    $('btnResume').style.display = '';
+    $('btnResume').textContent = 'RESUME';
+  }
   if (mode === 'cooldown'){
     $('confirmTitle').textContent = 'Cool down';
     $('pausedWhere').textContent = [
@@ -4888,6 +4915,16 @@ window.render = function(s){
       displaySpeed(s.speed == null ? 0 : s.speed, imperial) + (imperial ? ' mph' : ' km/h'),
       displayCovered(s.distance == null ? 0 : s.distance, imperial) + (imperial ? ' mi' : ' m'),
     ].join(' · ');
+  } else if (mode === 'paused' && s.app){
+    /* An app walk: waiting for the app, held, or lost. The line is Kotlin's
+       (AppMode.line); RESUME only where resuming is allowed, and after a loss
+       it is the way to carry on without the app. */
+    $('confirmTitle').textContent = s.app === 'held' ? 'Workout paused' : 'Training app';
+    const where = [s.appLine];
+    if (s.elapsed > 0) where.push(mmss(s.elapsed) + ' in');
+    $('pausedWhere').textContent = where.join(' · ');
+    $('btnResume').style.display = (s.app === 'held' || s.app === 'lost') ? '' : 'none';
+    $('btnResume').textContent = s.app === 'lost' ? 'CONTINUE WITHOUT APP' : 'RESUME';
   } else if (mode === 'paused'){
     $('confirmTitle').textContent = 'Workout paused';
     const where = [mmss(s.elapsed == null ? 0 : s.elapsed) + ' in'];

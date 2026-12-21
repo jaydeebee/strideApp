@@ -39,6 +39,33 @@ class Bridge(private val a: MainActivity) {
      * it sold the choice on a speed ceiling no code enforced — see flow()
      * in stride-core.js. It is a workout.
      */
+    /**
+     * A walk driven by a training app through the FTMS bridge
+     * (protocol/BRIDGE.md). Nothing moves here: the walk waits, paused at
+     * 0:00, until the app connects and sends its Start, and AppMode takes it
+     * from there.
+     */
+    @JavascriptInterface fun chooseApp() {
+        if (a.dmk) return
+        a.workout = WORKOUT
+        a.clearPlan()
+        a.kind = "app"
+        a.planName = "Training app"
+        a.resetSession()
+        a.targetKph = 0.0
+        a.pausedKph = 0.0
+        a.session = Session.PAUSED
+        a.pausedAt = SystemClock.elapsedRealtime()
+        a.startAppWalk()
+        a.repaint()
+    }
+
+    /** Offer the App choice only once a bridge could be accepted. */
+    @JavascriptInterface fun appAvailable(): Boolean = a.cfg.appSecret().isNotEmpty()
+
+    /** "Continue without app": the app walk becomes an ordinary walk. */
+    @JavascriptInterface fun appContinue() { a.askDetachApp() }
+
     @JavascriptInterface fun choose() {
         if (a.dmk) return
         a.workout = WORKOUT
@@ -1044,6 +1071,26 @@ class Bridge(private val a: MainActivity) {
      * overlay.
      */
     @JavascriptInterface fun end() {
+        // A walk the training app drives ends at once, with no cool-down of
+        // STRIDE's: the app has its own, and STRIDE's would carry on at a pace
+        // the app never asked for. One that never started has nothing to
+        // summarise.
+        a.appMode?.let { m ->
+            when (m.state) {
+                AppMode.State.WAITING, AppMode.State.READY -> {
+                    Log.i(TAG, "app walk ended before it started")
+                    home()
+                    return
+                }
+                AppMode.State.RUNNING, AppMode.State.HELD, AppMode.State.LOST -> {
+                    Log.i(TAG, "app walk ended on the screen")
+                    a.finishWorkout()
+                    a.repaint()
+                    return
+                }
+                else -> {}
+            }
+        }
         // A plan day is HIIT underneath but ends in the cool-down like a walk.
         when (SessionRules.onEnd(a.session, a.hiitSteps.isNotEmpty() && a.planRun == null)) {
             SessionRules.End.IGNORE -> return
@@ -1085,6 +1132,7 @@ class Bridge(private val a: MainActivity) {
      */
     @JavascriptInterface fun home() {
         a.session = Session.WELCOME
+        a.appMode = null
         // The guest's age was for the walk that just ended. The next person
         // on the belt gets asked for their own.
         a.guestAge = 0
@@ -1438,7 +1486,8 @@ class Bridge(private val a: MainActivity) {
     /** Everything arrives as a string; [Settings.set] types it by key. */
     @JavascriptInterface fun saveSetting(key: String, value: String) {
         a.cfg.set(key, value)
-        Log.i(TAG, "settings: $key = ${if (key == Settings.MQTT_PASS) "***" else value}")
+        val secret = key == Settings.MQTT_PASS || key == Settings.APP_SECRET || key == "ha_token"
+        Log.i(TAG, "settings: $key = ${if (secret) "***" else value}")
         a.applySetting(key)
     }
 

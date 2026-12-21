@@ -235,8 +235,10 @@ class AppMode(
         when (state) {
             State.RUNNING -> when {
                 ended -> endedByPerson(out)
-                !moving && was -> {
-                    // STOP on the screen or the console, or the key.
+                !moving -> {
+                    // STOP on the screen or the console, or the key; or a
+                    // start that never took (the key was out). Not moving is
+                    // held, whatever the reason.
                     state = State.HELD
                     heldBy = if (key) HeldBy.KEY else HeldBy.PERSON
                     status(out, if (key) FtmsCodec.statusSafetyKey() else FtmsCodec.statusPausedByUser())

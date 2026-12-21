@@ -60,6 +60,9 @@ class Settings(context: Context) {
         const val MQTT_PASS = "mqtt_pass"
         const val MQTT_TLS = "mqtt_tls"
         const val MQTT_PREFIX = "mqtt_prefix"
+        /** The FTMS bridge: protocol/BRIDGE.md. */
+        const val APP_PORT = "app_port"
+        const val APP_SECRET = "app_secret"
 
         // --- routes, read straight off home assistant ---
         //
@@ -642,6 +645,8 @@ class Settings(context: Context) {
     fun mqttUser(): String = prefs.getString(MQTT_USER, "") ?: ""
     fun mqttPass(): String = prefs.getString(MQTT_PASS, "") ?: ""
     fun mqttTls(): Boolean = prefs.getBoolean(MQTT_TLS, false)
+    fun appPort(): Int = prefs.getInt(APP_PORT, AppLink.DEFAULT_PORT).let { if (it in 1..65535) it else AppLink.DEFAULT_PORT }
+    fun appSecret(): String = prefs.getString(APP_SECRET, "") ?: ""
     fun mqttPrefix(): String = (prefs.getString(MQTT_PREFIX, "stride") ?: "stride")
         .trim().trim('/').ifBlank { "stride" }
 
@@ -1023,6 +1028,9 @@ class Settings(context: Context) {
         // half — an untouched box does not clear what it cannot see.
         .put("mqtt_pass_set", mqttPass().isNotEmpty())
         .put(MQTT_TLS, mqttTls())
+        .put(APP_PORT, appPort())
+        // Whether a secret is set, never the secret: see mqtt_pass_set.
+        .put("app_secret_set", appSecret().isNotEmpty())
         .put(MQTT_PREFIX, mqttPrefix())
         .put(HA_URL, haUrl())
         // Not the token, for the reason the password is not here either — it
@@ -1073,7 +1081,7 @@ class Settings(context: Context) {
             ROUTE_FETCH, MAP_CYCLE, OVERLAY_WARNINGS ->
                 e.putBoolean(key, value == "true" || value == "1")
 
-            MQTT_PORT, WARMUP_MIN, COOLDOWN_MIN, OPEN_LAP_MIN, SLEEP_MIN,
+            MQTT_PORT, APP_PORT, WARMUP_MIN, COOLDOWN_MIN, OPEN_LAP_MIN, SLEEP_MIN,
             MAP_CACHE_MB, MAP_AUTO_FOLLOW_SEC, MAP_CYCLE_FOLLOW_SEC, MAP_CYCLE_ROUTE_SEC,
             MAP_FOLLOW_ZOOM ->
                 e.putInt(key, value.toIntOrNull() ?: 0)

@@ -1946,7 +1946,7 @@ function fanLabel(n) { return n ? n + ' OF 4' : 'OFF'; }
    one carrying its own copy of the stub.
    =========================================================================== */
 
-var BRIDGE = ['choose', 'chooseTarget', 'chooseGuided', 'chooseRoute', 'chooseHiit', 'skipWarmup', 'skipCooldown', 'pause',
+var BRIDGE = ['choose', 'chooseApp', 'appContinue', 'chooseTarget', 'chooseGuided', 'chooseRoute', 'chooseHiit', 'skipWarmup', 'skipCooldown', 'pause',
               'setSpeed',
               'resume', 'end', 'home', 'speed', 'incline', 'fan', 'setFan',
               'setWalker', 'ackDmk', 'hushCoach', 'dim', 'setUi', 'wakeBoard',
@@ -2355,6 +2355,8 @@ function stub() {
     return JSON.stringify({ ok: true });
   };
   s.hiitCheck = function () { return JSON.stringify({ ok: true }); };
+  /* No bridge on a desk. tools/uitest can flip this to see the App choice. */
+  s.appAvailable = function () { return !!s.appOn; };
   s.chooseHiitJson = function (json) { console.log('Stride.chooseHiitJson', [json]); };
 
   /* A made-up walker's history for a desktop browser: about three walks a

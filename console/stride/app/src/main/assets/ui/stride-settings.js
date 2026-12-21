@@ -1551,6 +1551,18 @@
       el('div', 'sx-ro', '<b>' + (lim.minKph * speedScale).toFixed(1) + '</b> to <b>' +
         (lim.maxKph * speedScale).toFixed(1) + '</b> ' + speedUnit)));
     sc.appendChild(g4);
+
+    /* A fitness app (Runna and the like) driving the belt through an FTMS
+       bridge board: protocol/BRIDGE.md. The bridge connects to this port and
+       proves it knows the secret; the secret is never sent back to this page,
+       only whether one is set. */
+    var g5 = group('Training app bridge');
+    g5.appendChild(row('Port', 'Where the bridge board connects. 5741 unless that is taken.',
+      field('app_port', S.app_port, true)));
+    g5.appendChild(row('Shared secret',
+      'The same text as "set secret" on the bridge. No bridge is accepted while this is empty.',
+      field('app_secret', S.app_secret_set ? SECRET_MASK : '', false, 'password')));
+    sc.appendChild(g5);
   }
 
   // --- coach ---
