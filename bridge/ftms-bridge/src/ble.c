@@ -275,15 +275,13 @@ void ble_link_changed(bool up) {
     stop_advertising();
     if (conn == BLE_HS_CONN_HANDLE_NONE) return;
     /* An app is connected and STRIDE is gone: tell the app the machine has
-     * stopped, and that its workout is no longer running. */
-    logf_("ble: STRIDE lost with an app connected, reporting the belt stopped");
-    static const uint8_t stopped[2] = {0x02, 0x01};
-    push(by_uuid(UUID_MACHINE_STATUS), stopped, 2);
-    static const uint8_t idle[2] = {0x00, 0x01};
-    xSemaphoreTake(lock, portMAX_DELAY);
-    store(by_uuid(UUID_TRAINING_STATUS), idle, 2);
-    xSemaphoreGive(lock);
-    push(by_uuid(UUID_TRAINING_STATUS), idle, 2);
+     * *paused*. Not stopped: Runna takes "stopped by the user" (02 01) as the
+     * end of its workout, and a Wi-Fi blip must not end someone's run. Paused,
+     * the workout survives, and resumes once STRIDE is back and the person
+     * presses START. Training Status is left alone for the same reason. */
+    logf_("ble: STRIDE lost with an app connected, reporting the belt paused");
+    static const uint8_t paused[2] = {0x02, 0x02};
+    push(by_uuid(UUID_MACHINE_STATUS), paused, 2);
 }
 
 void ble_set_value(uint16_t uuid, const uint8_t *b, int n, bool notify) {

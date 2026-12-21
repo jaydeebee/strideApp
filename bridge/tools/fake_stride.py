@@ -8,9 +8,13 @@ every message both ways, decoded. Type commands to play the person on the
 belt, as with the sniffer:
 
   s <mph>  speed by hand      i <pct>  incline by hand
-  p        console PAUSE      x        console STOP
+  p        console PAUSE      x        console or screen STOP
   r        console START      k        safety key pulled
-  q        quit
+  e        End on the screen  q        quit
+
+PAUSE and STOP both hold the walk until START, and both tell the app
+"paused" (02 02): Runna ends its workout on "stopped" (02 01). Only End
+says stopped.
 
 Usage:  python3 -I fake_stride.py --secret-file PATH [--port 5741]
 """
@@ -135,15 +139,22 @@ class Treadmill:
                 self.running, self.kph, self.held = False, 0.0, True
                 what = {"p": "PAUSE", "x": "STOP", "k": "safety key"}[c]
                 log(f"console: {what}, held until START")
-                self.status({"p": b"\x02\x02", "x": b"\x02\x01", "k": b"\x03"}[c],
-                            {"p": "paused by the user", "x": "stopped by the user", "k": "safety key"}[c])
+                if c == "k":
+                    self.status(b"\x03", "safety key")
+                else:
+                    self.status(b"\x02\x02", "paused by the user")
+            elif c == "e":
+                self.running, self.kph, self.held = False, 0.0, False
+                log("screen: End, walk over")
+                self.status(b"\x02\x01", "stopped by the user")
+                self.training(False, "walk ended")
             elif c == "r":
                 self.running, self.held = True, False
                 self.kph = self.target or START_KPH
                 log(f"console: START, belt {self.kph / 1.609344:.2f} mph")
                 self.status(b"\x04", "started by the user")
             else:
-                log("commands: s <mph>, i <pct>, p, x, r, k, q")
+                log("commands: s <mph>, i <pct>, p, x, r, k, e, q")
 
     def tick(self):
         with self.lock:

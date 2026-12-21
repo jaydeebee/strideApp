@@ -121,9 +121,10 @@ Four things, because each one can only be done at the radio:
    devices…" indefinitely, and only a new workout reconnects. So if the TCP link to STRIDE is lost,
    the bridge keeps the app connected and keeps trying to reach STRIDE.
 2. **When the link to STRIDE is lost** (TCP closed, or liveness timeout), the bridge tells the app
-   the machine stopped: Fitness Machine Status `02 01`, Training Status Idle, Treadmill Data at
-   speed 0 every second. STRIDE stops the belt from its side at the same time (see below).
-   *Untested:* how Runna takes this.
+   the machine **paused**: Fitness Machine Status `02 02`, then Treadmill Data at speed 0 every
+   second. Not "stopped" (`02 01`): *OBSERVED*, Runna ends its workout on `02 01`, and a Wi-Fi
+   blip must not end someone's run. STRIDE stops the belt from its side at the same time (see
+   below); once it is back, START resumes.
 3. **Control Point writes while STRIDE is unreachable** are answered at once with result
    `04` (operation failed). Runna ignores responses (*OBSERVED*), but other apps may not.
 
@@ -191,12 +192,19 @@ A Bridge walk is a Casual walk that the app drives:
    Mode (`0D`) until its Stop or until the app is lost, then Idle again. *OBSERVED:* Runna only
    starts against a machine reporting Idle; it refused while the sniffer reported Manual Mode, and
    started at once on Idle.
-9. **Events the app should hear about** go out as Fitness Machine Status: stopped or paused by the
-   user (`02 01` / `02 02`), safety key (`03`), started or resumed by the user (`04`).
+9. **Events the app should hear about** go out as Fitness Machine Status:
+   - screen STOP or console STOP (Held): **paused by the user, `02 02`**;
+   - End: **stopped by the user, `02 01`**;
+   - safety key: `03`;
+   - START: started or resumed by the user, `04`.
+
+   *OBSERVED:* Runna answers `02 01` by ending its workout (it sends Stop), and answers `02 02`
+   or `03` by pausing (1.0 km/h). So a stop that STRIDE means to be resumable must be reported as
+   a pause.
 
 ## Open questions
 
-- How Runna reacts to the bridge reporting "stopped" while its link to STRIDE is down (bridge
+- How Runna takes the bridge's "paused" while STRIDE is unreachable, and resuming after (bridge
   rule 2).
 - Whether the app's 1.0 km/h pause should become a real stop (STRIDE rule 2).
 - How the secret gets onto the bridge beyond the serial console (`set secret`, stored in NVS).
