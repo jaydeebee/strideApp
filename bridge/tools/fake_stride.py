@@ -58,6 +58,7 @@ class Treadmill:
         self.grade = 0.0
         self.running = False
         self.held = False  # stopped by the person: only START resumes
+        self.resume_kph = 0.0  # the speed before the stop
         self.session = False
         self.dist = 0.0
         self.elapsed = 0
@@ -87,7 +88,8 @@ class Treadmill:
                 log(f"<- Set Target Speed {v:.2f} km/h = {v / 1.609344:.2f} mph"
                     + (f", clamped to {clamped:.2f}" if clamped != v else "")
                     + (", held: target only" if self.held else ""))
-                self.target = clamped
+                if not self.held:
+                    self.target = clamped
                 if self.running:
                     self.kph = clamped
                 self.status(b"\x05" + le16(round(clamped * 100)), "target speed changed")
@@ -136,6 +138,8 @@ class Treadmill:
                 log(f"console: incline {self.grade:.1f}% by hand")
                 self.status(b"\x06" + struct.pack("<h", round(self.grade * 10)), "target incline changed (by hand)")
             elif c in ("p", "x", "k"):
+                if self.running:
+                    self.resume_kph = self.kph
                 self.running, self.kph, self.held = False, 0.0, True
                 what = {"p": "PAUSE", "x": "STOP", "k": "safety key"}[c]
                 log(f"console: {what}, held until START")
@@ -150,7 +154,8 @@ class Treadmill:
                 self.training(False, "walk ended")
             elif c == "r":
                 self.running, self.held = True, False
-                self.kph = self.target or START_KPH
+                self.kph = self.resume_kph or self.target or START_KPH
+                self.target = self.kph
                 log(f"console: START, belt {self.kph / 1.609344:.2f} mph")
                 self.status(b"\x04", "started by the user")
             else:
