@@ -1,0 +1,183 @@
+# The STRIDE bridge protocol
+
+**Status: DRAFT, nothing implemented yet.** This describes how a small Bluetooth board (the
+"bridge") lets a fitness app drive the treadmill through STRIDE. Everything marked **OBSERVED** was
+seen with Runna against the sniffer in `bridge/ftms-sniffer` on 2026-12-20. Everything else is
+design and may change.
+
+## Why a bridge
+
+Apps such as Runna and Zwift drive treadmills over Bluetooth FTMS (Fitness Machine Service). The
+app is the central and the treadmill is a peripheral. The X22i console's radio cannot advertise, so
+it cannot be a peripheral. A separate board with Bluetooth and Wi-Fi plays the peripheral and
+relays to STRIDE over the network:
+
+```
+app (phone) ⇄ Bluetooth FTMS ⇄ bridge (ESP32-S3) ⇄ Wi-Fi / TCP ⇄ STRIDE ⇄ USB ⇄ board
+```
+
+**The bridge is thin.** It owns the Bluetooth link and the GATT table, and nothing else. It does
+not interpret commands, keep a model of the treadmill or apply limits. It passes Control Point
+writes to STRIDE as raw bytes, and passes STRIDE's values and notifications to the app. All
+meaning and all safety rules live in STRIDE, next to the board code that is tested on hardware.
+So any board with Bluetooth LE and Wi-Fi can be a bridge, and every bridge behaves the same.
+
+## Transport
+
+- STRIDE listens on TCP. The bridge connects to it. The port is configurable; the default is to be
+  decided.
+- STRIDE's address is configured on the bridge for now (a DHCP reservation keeps it stable).
+  Discovery, such as mDNS, comes later.
+- One bridge connection at a time. A second connection is refused while one is authenticated.
+- **Framing:** one message per line, UTF-8, `\n`-terminated, fields separated by single spaces.
+  Binary values are uppercase hex without separators, e.g. `029001`. Lines are short (well under
+  256 bytes). A line that does not parse is logged and ignored; it does not end the connection.
+  Text was chosen so a session can be read, and typed, with `nc`.
+
+## Authentication
+
+A shared secret, configured in STRIDE's settings and on the bridge. STRIDE challenges and the
+bridge answers with an HMAC, so the secret never crosses the network.
+
+```
+STRIDE → bridge   STRIDE <proto> <nonce>        nonce: 16 random bytes, hex
+bridge → STRIDE   HELLO <proto> <firmware> <mac>
+                  mac = HMAC-SHA256(secret, nonce), hex
+STRIDE → bridge   OK
+             or   DENY <reason>                 then STRIDE closes the connection
+```
+
+`<proto>` is this document's version, currently `1`. If the two differ, STRIDE answers
+`DENY version` and says so on screen. Until `OK`, STRIDE ignores everything else, and a
+connection that has not authenticated within 5 s is closed.
+
+## Liveness
+
+Any message counts as proof of life. A side that has sent nothing for 1 s sends `HB`. A side that
+has heard nothing for 3 s treats the link as lost and closes it.
+
+- STRIDE → bridge: Treadmill Data goes out every second during a walk, so `HB` is only needed
+  between walks.
+- Bridge → STRIDE: the app's commands are sporadic, so this direction is mostly `HB`.
+
+A TCP connection over Wi-Fi can die without either end being told. Liveness is what makes a lost
+link a stopped belt within about 3 s instead of never.
+
+## Messages
+
+### Bridge → STRIDE
+
+| Message | Meaning |
+|---|---|
+| `HELLO <proto> <firmware> <mac>` | Authentication answer, see above |
+| `BLE ADVERTISING` | No app connected; the bridge is advertising |
+| `BLE CONNECTED <addr>` | An app connected. `<addr>` is the phone's address as seen (often random) |
+| `BLE SUBSCRIBED <uuid> <on\|off>` | The app turned notifications or indications on or off for a characteristic |
+| `BLE DISCONNECTED <reason>` | The app's link dropped. `<reason>` is the Bluetooth reason code, hex |
+| `CP <bytes>` | The app wrote the Control Point. Raw bytes, undecoded |
+| `HB` | Heartbeat |
+
+After `OK`, and again whenever it reconnects to STRIDE, the bridge sends its current Bluetooth
+state first (`BLE ADVERTISING`, or `BLE CONNECTED` plus its `BLE SUBSCRIBED` lines). STRIDE then
+learns that an app is still connected even though the TCP link was lost and restored.
+
+### STRIDE → bridge
+
+| Message | Meaning |
+|---|---|
+| `STRIDE <proto> <nonce>` | Challenge, see above |
+| `OK` / `DENY <reason>` | Authentication result |
+| `VALUE <uuid> <bytes>` | Set the value the bridge returns when the app reads `<uuid>`. Sent for every readable characteristic right after `OK`, and again whenever one changes |
+| `NOTIFY <uuid> <bytes>` | Send this notification (or indication, for the Control Point) to the app, if it has subscribed. Also updates the value returned on read |
+| `HB` | Heartbeat |
+
+The bridge never answers a read by asking STRIDE: it returns the last `VALUE` or `NOTIFY`, so a
+read never waits on the network. Before STRIDE has sent a value, a read gets an ATT error.
+
+### The GATT table the bridge serves
+
+The bridge holds the table. STRIDE supplies the contents.
+
+| UUID | Characteristic | Properties | Supplied by STRIDE as |
+|---|---|---|---|
+| `1826` | Fitness Machine Service | (advertised, with service data: available, treadmill) | — |
+| `2ACC` | Fitness Machine Feature | read | `VALUE` |
+| `2ACD` | Treadmill Data | notify | `NOTIFY`, every second during a walk |
+| `2AD3` | Training Status | read, notify | `VALUE` / `NOTIFY` |
+| `2AD4` | Supported Speed Range | read | `VALUE` |
+| `2AD5` | Supported Inclination Range | read | `VALUE` |
+| `2AD9` | Fitness Machine Control Point | write, indicate | writes → `CP`; responses ← `NOTIFY 2AD9` |
+| `2ADA` | Fitness Machine Status | notify | `NOTIFY` |
+
+## What the bridge does on its own
+
+Three things, because each one can only be done at the radio:
+
+1. **It never drops the app's Bluetooth link because of anything on the network side.**
+   *OBSERVED:* Runna does not reconnect mid-workout. After a dropped link it shows "Searching for
+   devices…" indefinitely, and only a new workout reconnects. So if the TCP link to STRIDE is lost,
+   the bridge keeps the app connected and keeps trying to reach STRIDE.
+2. **When the link to STRIDE is lost** (TCP closed, or liveness timeout), the bridge tells the app
+   the machine stopped: Fitness Machine Status `02 01`, Training Status Idle, Treadmill Data at
+   speed 0 every second. STRIDE stops the belt from its side at the same time (see below).
+   *Untested:* how Runna takes this.
+3. **Control Point writes while STRIDE is unreachable** are answered at once with result
+   `04` (operation failed). Runna ignores responses (*OBSERVED*), but other apps may not.
+
+## What STRIDE does: Bridge mode
+
+Bridge mode is a walk type next to Casual and HIIT. It is the only mode that listens to the bridge;
+outside it, `CP` messages are answered with operation failed, and the belt never moves for an app.
+
+### States
+
+| State | Screen | Belt |
+|---|---|---|
+| **Waiting** | "Start your training app" (bridge connected, no app yet), or "Bridge not connected" | Stopped. Clock at 0:00 |
+| **Ready** | "<app> connected, start your workout in the app" | Stopped |
+| **Running** | The usual walk screen, marked as driven by the app | Follows the app |
+| **Held** | **"Press START to resume"** and why: stopped by you, or by the safety key | Stopped |
+| **Lost** | "<app> disconnected, belt stopped", or "Bridge lost, belt stopped" | Stopped |
+| **Ended** | Summary | Stopped |
+
+### Rules
+
+1. **The safety key, the console STOP and the screen STOP always win.** Any of them puts the walk
+   in **Held**. In Held, the app's speed and incline commands update the target but never move the
+   belt; only START, on the console or the screen, resumes, at the app's latest target.
+   *OBSERVED:* Runna answers a safety key or a pause with "speed 1.0 km/h". Obeyed literally, that
+   would restart a belt the person had just stopped.
+2. **While Running, the app's speed, incline and Stop are obeyed as sent,** clamped to the board's
+   limits; a clamp is logged. *OBSERVED:* Runna never reads the incline range, and pauses by
+   sending 1.0 km/h, which is obeyed as a 0.6 mph crawl. (Whether to turn the app's own pause into
+   a real stop is deferred until the mode has seen some use.)
+3. **The app's Start (`07`) starts the belt** from Ready, at the first speed it sends (or the
+   board's minimum until one arrives). From Held it does not: that is rule 1.
+4. **The app's Stop (`08 01`) stops the belt and ends the walk** (Ended). *OBSERVED:* Runna ends a
+   workout with 1.0 km/h, then Stop. The app's Pause (`08 02`) puts the walk in Held.
+5. **Losing the app stops the belt.** `BLE DISCONNECTED`, a closed TCP link or a liveness timeout
+   moves a Running or Held walk to **Lost**, belt stopped. Runna won't come back mid-workout, so
+   carrying on would be a belt running for an app that has gone.
+6. **No control handshake is required.** *OBSERVED:* Runna never sends Request Control (`00`) and
+   never subscribes to Control Point indications. STRIDE still answers `00` with success and
+   answers every command with a Control Point response, for apps that do.
+7. **Changes made by hand are reported, not fought.** Speed or incline set on the console or the
+   screen while Running is sent as Fitness Machine Status `05` / `06`. *OBSERVED:* Runna accepts
+   these without overriding them. It does re-send incline 0 % and 1.6 km/h after a console START.
+8. **Training Status reports the app's workout, not the belt.** Idle until the app's Start, Manual
+   Mode (`0D`) until its Stop or until the app is lost, then Idle again. *OBSERVED:* Runna only
+   starts against a machine reporting Idle; it refused while the sniffer reported Manual Mode, and
+   started at once on Idle.
+9. **Events the app should hear about** go out as Fitness Machine Status: stopped or paused by the
+   user (`02 01` / `02 02`), safety key (`03`), started or resumed by the user (`04`).
+
+## Open questions
+
+- How Runna reacts to the bridge reporting "stopped" while its link to STRIDE is down (bridge
+  rule 2).
+- Whether the app's 1.0 km/h pause should become a real stop (STRIDE rule 2).
+- Default port, and how the secret is entered on the bridge (serial console, then stored in NVS,
+  is the likely first answer).
+- Discovery instead of a configured address.
+- Other apps (Zwift, Kinomap) may use the control handshake and read the ranges; worth a sniffer
+  session each before claiming support.
